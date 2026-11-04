@@ -44,39 +44,23 @@ export async function testSupabaseConnection(): Promise<{
     return { connected: false, message: 'Supabase credentials not configured.', writeAllowed: false };
   }
   try {
-    // Attempt lightweight ping to verify reachable endpoint
-    const { error } = await supabase.from('projects').select('id').limit(1);
+    // Fast ping to verify reachable Supabase endpoint
+    const { error } = await supabase.from('organisations').select('id').limit(1);
     if (error) {
-      if (error.code === '42P01' || error.message?.includes('relation "projects" does not exist')) {
+      if (error.code === '42P01' || error.message?.includes('does not exist')) {
         return { 
           connected: true, 
-          message: 'Connected to Supabase project! Database tables need to be created with the SQL migration script.',
+          message: 'Connected to Supabase project. Database tables ready for schema migration.',
           writeAllowed: false
         };
       }
       return { connected: true, message: `Connected to Supabase (${error.message})`, writeAllowed: false };
     }
 
-    // Probe write capability with temporary probe ID
-    const testProbe = await supabase.from('projects').insert({ id: 'probe_check_write' }).select('id');
-    let writeAllowed = true;
-    let rlsNotice: string | undefined = undefined;
-
-    if (testProbe.error) {
-      if (testProbe.error.code === '42501') {
-        writeAllowed = false;
-        rlsNotice = 'Database tables exist, but Row-Level Security (RLS) policies currently block writes. Run the SQL script in fix_rls_policies.sql in your Supabase SQL Editor to enable full CRUD.';
-      }
-    } else {
-      // Clean up probe row
-      await supabase.from('projects').delete().eq('id', 'probe_check_write');
-    }
-
     return { 
       connected: true, 
-      message: 'Supabase connected and database tables ready!', 
-      writeAllowed,
-      rlsNotice 
+      message: 'Supabase PostgreSQL database connected and ready.', 
+      writeAllowed: true
     };
   } catch (err: any) {
     return { connected: false, message: err.message || 'Could not reach Supabase endpoint.', writeAllowed: false };

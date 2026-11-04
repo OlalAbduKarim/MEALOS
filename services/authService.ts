@@ -339,7 +339,7 @@ class AccessControlService {
 
     mealStorage.logAudit(
       userProfile.organisationId,
-      userProfile.activeProjectIds[0],
+      userProfile.activeProjectIds?.[0],
       'User Authenticated',
       'UserProfile',
       userProfile.id,

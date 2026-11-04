@@ -31,6 +31,7 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
   const [repType, setRepType] = useState<MealReport['reportType']>('quarterly');
   const [periodStr, setPeriodStr] = useState('2024-Q1 (Jan - Mar 2024)');
   const [execSummary, setExecSummary] = useState('');
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const reload = () => {
     setReports(mealStorage.getReports(activeProject?.id));
@@ -38,9 +39,10 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
 
   const handleGenerateReport = () => {
     if (!activeProject || !repTitle.trim()) {
-      alert('Report title is required.');
+      setModalError('Report title is required.');
       return;
     }
+    setModalError(null);
 
     // Freeze current indicator performance snapshots
     const snapshots = projectIndicators.map(ind => {
@@ -280,6 +282,11 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-xl shadow-2xl max-w-lg w-full p-6 space-y-4">
             <h3 className="text-base font-bold text-neutral-800">Generate Official MEAL Report Snapshot</h3>
+            {modalError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
+                {modalError}
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-neutral-700 mb-1">Report Title *</label>

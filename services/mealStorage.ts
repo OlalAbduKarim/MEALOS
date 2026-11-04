@@ -27,31 +27,8 @@ const STORAGE_KEYS = {
   RESULTS_CHAIN: 'me_tracker_results_chain'
 };
 
-// Initial Seed Organisations
-export const DEFAULT_ORGANISATIONS: Organisation[] = [
-  {
-    id: 'org_gh_health',
-    name: 'Global Health & Education Alliance (GHEA)',
-    code: 'GHEA',
-    sector: 'Maternal Health, WASH & Primary Education',
-    country: 'Uganda & East Africa',
-    currency: 'USD ($)',
-    dateFormat: 'YYYY-MM-DD',
-    createdAt: '2023-01-10T08:00:00Z',
-    isDemo: false
-  },
-  {
-    id: 'org_community_action',
-    name: 'Save Communities International',
-    code: 'SCI',
-    sector: 'Food Security, Climate Resilience & Livelihoods',
-    country: 'Sub-Saharan Africa',
-    currency: 'EUR (€)',
-    dateFormat: 'DD/MM/YYYY',
-    createdAt: '2023-06-15T09:30:00Z',
-    isDemo: true
-  }
-];
+// Initial Seed Organisations (Empty by default - genuine database records only)
+export const DEFAULT_ORGANISATIONS: Organisation[] = [];
 
 // Initial Seed Forms
 export const SEED_FORMS: CollectionForm[] = [

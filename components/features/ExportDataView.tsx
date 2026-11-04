@@ -10,6 +10,8 @@ interface ExportDataViewProps {
 }
 
 const ExportDataView: React.FC<ExportDataViewProps> = ({ activeProject, projectIndicators, allDataPoints }) => {
+  const [exportError, setExportError] = React.useState<string | null>(null);
+
   if (!activeProject) {
     return (
       <div className="p-6 bg-white rounded-lg shadow-md text-center">
@@ -20,6 +22,7 @@ const ExportDataView: React.FC<ExportDataViewProps> = ({ activeProject, projectI
 
   const handleExportData = () => {
     if (!activeProject) return;
+    setExportError(null);
 
     const dataToExport = projectIndicators.map(indicator => {
       const latestDataPoint = allDataPoints
@@ -51,7 +54,7 @@ const ExportDataView: React.FC<ExportDataViewProps> = ({ activeProject, projectI
     });
 
     if (dataToExport.length === 0) {
-      alert('No indicators found for this project to export.');
+      setExportError('No indicators found for this project to export.');
       return;
     }
 
@@ -80,6 +83,11 @@ const ExportDataView: React.FC<ExportDataViewProps> = ({ activeProject, projectI
       <p className="text-neutral-600 mb-6">
         This tool allows you to export all indicators and their latest data points for the current project ({activeProject.name}) as a CSV file.
       </p>
+      {exportError && (
+        <div className="mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
+          {exportError}
+        </div>
+      )}
       <Button onClick={handleExportData} leftIcon={<DownloadIcon className="w-5 h-5" />}>
         Export Project Indicators & Latest Data (CSV)
       </Button>

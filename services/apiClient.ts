@@ -25,6 +25,9 @@ export interface ApiResponse<T> {
 }
 
 class MealApiClient {
+  private inFlightRequests: Map<string, Promise<any>> = new Map();
+  private cache: Map<string, { data: any; expiry: number }> = new Map();
+
   public isConnectedToSupabase(): boolean {
     return isSupabaseConfigured && supabase !== null;
   }
@@ -33,37 +36,128 @@ class MealApiClient {
     return testSupabaseConnection();
   }
 
-  // ==================== ORGANISATIONS ====================
-  async getOrganisations(): Promise<ApiResponse<Organisation[]>> {
-    if (supabase) {
-      try {
-        const { data, error } = await supabase.from('organisations').select('*').order('created_at', { ascending: false });
-        if (!error && data !== null && data !== undefined) {
-          const mapped: Organisation[] = data.map((d: any) => ({
-            id: d.id,
-            name: d.name,
-            code: d.code,
-            sector: d.sector || '',
-            country: d.country || '',
-            currency: d.currency || 'USD ($)',
-            dateFormat: d.date_format || 'YYYY-MM-DD',
-            createdAt: d.created_at,
-            isDemo: Boolean(d.is_demo)
-          }));
-          return { success: true, data: mapped, source: 'supabase' };
-        }
-        if (error) {
-          console.warn('[ApiClient] Supabase organisations error:', error.message);
-        }
-      } catch (e: any) {
-        console.warn('[ApiClient] Supabase organisations query failed:', e);
+  // --- Caching & Deduplication Helpers ---
+  public getCached<T>(key: string): T | null {
+    const item = this.cache.get(key);
+    if (item && item.expiry > Date.now()) {
+      return item.data as T;
+    }
+    if (item) this.cache.delete(key);
+    return null;
+  }
+
+  public setCache<T>(key: string, data: T, ttlMs: number = 25000): void {
+    this.cache.set(key, { data, expiry: Date.now() + ttlMs });
+  }
+
+  public invalidateCache(prefix?: string): void {
+    if (!prefix) {
+      this.cache.clear();
+      return;
+    }
+    for (const k of Array.from(this.cache.keys())) {
+      if (k.startsWith(prefix)) {
+        this.cache.delete(k);
       }
     }
-    return { success: true, data: mealStorage.getOrganisations(), source: 'local_cache' };
+  }
+
+  public clearCache(): void {
+    this.cache.clear();
+    this.inFlightRequests.clear();
+  }
+
+  public async dedupe<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    if (this.inFlightRequests.has(key)) {
+      return this.inFlightRequests.get(key) as Promise<T>;
+    }
+    const promise = fn().finally(() => {
+      this.inFlightRequests.delete(key);
+    });
+    this.inFlightRequests.set(key, promise);
+    return promise;
+  }
+
+  // ==================== ORGANISATIONS ====================
+  async getOrganisations(): Promise<ApiResponse<Organisation[]>> {
+    const cacheKey = 'orgs_list';
+    const cached = this.getCached<Organisation[]>(cacheKey);
+    if (cached) {
+      return { success: true, data: cached, source: 'supabase' };
+    }
+
+    return this.dedupe(cacheKey, async () => {
+      if (supabase) {
+        try {
+          const { data, error } = await supabase.from('organisations').select('*').order('created_at', { ascending: false });
+          if (!error && data !== null && data !== undefined) {
+            const mapped: Organisation[] = data.map((d: any) => ({
+              id: d.id,
+              name: d.name,
+              code: d.code,
+              sector: d.sector || '',
+              country: d.country || '',
+              currency: d.currency || 'USD ($)',
+              dateFormat: d.date_format || 'YYYY-MM-DD',
+              createdAt: d.created_at,
+              isDemo: Boolean(d.is_demo)
+            }));
+            this.setCache(cacheKey, mapped);
+            return { success: true, data: mapped, source: 'supabase' };
+          }
+          if (error) {
+            console.warn('[ApiClient] Supabase organisations error:', error.message);
+            return { success: false, error: error.message };
+          }
+        } catch (e: any) {
+          console.warn('[ApiClient] Supabase organisations query failed:', e);
+          return { success: false, error: e.message };
+        }
+      }
+      return { success: true, data: mealStorage.getOrganisations(), source: 'local_cache' };
+    });
+  }
+
+  async getOrganisation(id: string): Promise<ApiResponse<Organisation | null>> {
+    if (!id) return { success: true, data: null };
+    const cacheKey = `org_single_${id}`;
+    const cached = this.getCached<Organisation>(cacheKey);
+    if (cached) return { success: true, data: cached, source: 'supabase' };
+
+    return this.dedupe(cacheKey, async () => {
+      if (supabase) {
+        try {
+          const { data, error } = await supabase.from('organisations').select('*').eq('id', id).maybeSingle();
+          if (!error && data) {
+            const org: Organisation = {
+              id: data.id,
+              name: data.name,
+              code: data.code,
+              sector: data.sector || '',
+              country: data.country || '',
+              currency: data.currency || 'USD ($)',
+              dateFormat: data.date_format || 'YYYY-MM-DD',
+              createdAt: data.created_at,
+              isDemo: Boolean(data.is_demo)
+            };
+            this.setCache(cacheKey, org);
+            return { success: true, data: org, source: 'supabase' };
+          }
+          if (error) {
+            console.warn('[ApiClient] Supabase single organisation query error:', error.message);
+          }
+        } catch (e: any) {
+          console.warn('[ApiClient] Supabase single organisation query exception:', e);
+        }
+      }
+      const local = mealStorage.getOrganisations().find(o => o.id === id) || null;
+      return { success: true, data: local, source: 'local_cache' };
+    });
   }
 
   async saveOrganisation(org: Organisation): Promise<ApiResponse<Organisation>> {
     mealStorage.saveOrganisation(org);
+    this.invalidateCache('org');
     if (supabase) {
       try {
         const row = {
@@ -91,43 +185,55 @@ class MealApiClient {
 
   // ==================== PROJECTS ====================
   async getProjects(orgId?: string): Promise<ApiResponse<Project[]>> {
-    if (supabase) {
-      try {
-        let q = supabase.from('projects').select('*').order('created_at', { ascending: false });
-        if (orgId) {
-          q = q.eq('organisation_id', orgId);
-        }
-        const { data, error } = await q;
-        if (!error && data !== null && data !== undefined) {
-          const mapped: Project[] = data.map((d: any) => ({
-            id: d.id,
-            name: d.name,
-            description: d.description || '',
-            startDate: d.start_date,
-            endDate: d.end_date,
-            organisationId: d.organisation_id,
-            code: d.code,
-            sector: d.sector,
-            location: d.location,
-            budget: d.budget ? Number(d.budget) : undefined,
-            currency: d.currency,
-            status: d.status,
-            managerName: d.manager_name
-          }));
-          return { success: true, data: mapped, source: 'supabase' };
-        }
-        if (error) {
-          console.warn('[ApiClient] Supabase projects error:', error.message);
-        }
-      } catch (e: any) {
-        console.warn('[ApiClient] Supabase projects query failed:', e);
-      }
+    const cacheKey = `projects_list_${orgId || 'all'}`;
+    const cached = this.getCached<Project[]>(cacheKey);
+    if (cached) {
+      return { success: true, data: cached, source: 'supabase' };
     }
-    return { success: true, data: mealStorage.getProjects(orgId), source: 'local_cache' };
+
+    return this.dedupe(cacheKey, async () => {
+      if (supabase) {
+        try {
+          let q = supabase.from('projects').select('*').order('created_at', { ascending: false });
+          if (orgId) {
+            q = q.eq('organisation_id', orgId);
+          }
+          const { data, error } = await q;
+          if (!error && data !== null && data !== undefined) {
+            const mapped: Project[] = data.map((d: any) => ({
+              id: d.id,
+              name: d.name,
+              description: d.description || '',
+              startDate: d.start_date,
+              endDate: d.end_date,
+              organisationId: d.organisation_id,
+              code: d.code,
+              sector: d.sector,
+              location: d.location,
+              budget: d.budget ? Number(d.budget) : undefined,
+              currency: d.currency,
+              status: d.status,
+              managerName: d.manager_name
+            }));
+            this.setCache(cacheKey, mapped);
+            return { success: true, data: mapped, source: 'supabase' };
+          }
+          if (error) {
+            console.warn('[ApiClient] Supabase projects error:', error.message);
+            return { success: false, error: error.message };
+          }
+        } catch (e: any) {
+          console.warn('[ApiClient] Supabase projects query failed:', e);
+          return { success: false, error: e.message };
+        }
+      }
+      return { success: true, data: mealStorage.getProjects(orgId), source: 'local_cache' };
+    });
   }
 
   async saveProject(project: Project): Promise<ApiResponse<Project>> {
     mealStorage.saveProject(project);
+    this.invalidateCache('projects');
     if (supabase) {
       try {
         // Ensure organisation exists before creating project to satisfy foreign key constraint
@@ -140,6 +246,7 @@ class MealApiClient {
             code: 'MEAL',
             currency: project.currency || 'USD ($)'
           });
+          this.invalidateCache('org');
         }
 
         const row = {
@@ -173,6 +280,9 @@ class MealApiClient {
 
   async deleteProject(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
     mealStorage.deleteProject(id);
+    this.invalidateCache('projects');
+    this.invalidateCache('indicators');
+    this.invalidateCache('datapoints');
     if (supabase) {
       try {
         const { error } = await supabase.from('projects').delete().eq('id', id);
@@ -186,44 +296,57 @@ class MealApiClient {
 
   // ==================== INDICATORS ====================
   async getIndicators(projectId?: string): Promise<ApiResponse<Indicator[]>> {
-    if (supabase) {
-      try {
-        let q = supabase.from('indicators').select('*').order('created_at', { ascending: false });
-        if (projectId) {
-          q = q.eq('project_id', projectId);
+    const cacheKey = `indicators_list_${projectId || 'all'}`;
+    const cached = this.getCached<Indicator[]>(cacheKey);
+    if (cached) return { success: true, data: cached, source: 'supabase' };
+
+    return this.dedupe(cacheKey, async () => {
+      if (supabase) {
+        try {
+          let q = supabase.from('indicators').select('*').order('created_at', { ascending: false });
+          if (projectId) {
+            q = q.eq('project_id', projectId);
+          }
+          const { data, error } = await q;
+          if (!error && data !== null && data !== undefined) {
+            const mapped: Indicator[] = data.map((d: any) => ({
+              id: d.id,
+              projectId: d.project_id,
+              code: d.code,
+              name: d.name,
+              description: d.description || '',
+              unitOfMeasure: d.unit_of_measure,
+              dataType: d.data_type,
+              targetValue: d.target_value,
+              baselineValue: d.baseline_value,
+              baselineDate: d.baseline_date,
+              directionality: d.directionality,
+              sector: d.sector,
+              frequency: d.frequency,
+              responsibleOfficer: d.responsible_officer,
+              calculationFormula: d.calculation_formula,
+              aggregationType: d.aggregation_type,
+              statusThresholds: d.status_thresholds
+            }));
+            this.setCache(cacheKey, mapped);
+            return { success: true, data: mapped, source: 'supabase' };
+          }
+          if (error) {
+            console.warn('[ApiClient] Supabase indicators error:', error.message);
+            return { success: false, error: error.message };
+          }
+        } catch (e: any) {
+          console.warn('[ApiClient] Supabase indicators query error:', e);
+          return { success: false, error: e.message };
         }
-        const { data, error } = await q;
-        if (!error && data !== null && data !== undefined) {
-          const mapped: Indicator[] = data.map((d: any) => ({
-            id: d.id,
-            projectId: d.project_id,
-            code: d.code,
-            name: d.name,
-            description: d.description || '',
-            unitOfMeasure: d.unit_of_measure,
-            dataType: d.data_type,
-            targetValue: d.target_value,
-            baselineValue: d.baseline_value,
-            baselineDate: d.baseline_date,
-            directionality: d.directionality,
-            sector: d.sector,
-            frequency: d.frequency,
-            responsibleOfficer: d.responsible_officer,
-            calculationFormula: d.calculation_formula,
-            aggregationType: d.aggregation_type,
-            statusThresholds: d.status_thresholds
-          }));
-          return { success: true, data: mapped, source: 'supabase' };
-        }
-      } catch (e) {
-        console.warn('[ApiClient] Supabase indicators query error:', e);
       }
-    }
-    return { success: true, data: mealStorage.getIndicators(projectId), source: 'local_cache' };
+      return { success: true, data: mealStorage.getIndicators(projectId), source: 'local_cache' };
+    });
   }
 
   async saveIndicator(indicator: Indicator): Promise<ApiResponse<Indicator>> {
     mealStorage.saveIndicator(indicator);
+    this.invalidateCache('indicators');
     if (supabase) {
       try {
         const row = {
@@ -261,6 +384,8 @@ class MealApiClient {
 
   async deleteIndicator(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
     mealStorage.deleteIndicator(id);
+    this.invalidateCache('indicators');
+    this.invalidateCache('datapoints');
     if (supabase) {
       try {
         await supabase.from('indicators').delete().eq('id', id);
@@ -273,36 +398,49 @@ class MealApiClient {
 
   // ==================== DATA POINTS ====================
   async getDataPoints(indicatorId?: string, projectId?: string): Promise<ApiResponse<DataPoint[]>> {
-    if (supabase) {
-      try {
-        let q = supabase.from('data_points').select('*').order('collection_date', { ascending: false });
-        if (indicatorId) q = q.eq('indicator_id', indicatorId);
-        const { data, error } = await q;
-        if (!error && data !== null && data !== undefined) {
-          const mapped: DataPoint[] = data.map((d: any) => ({
-            id: d.id,
-            indicatorId: d.indicator_id,
-            actualValue: d.actual_value,
-            collectionDate: d.collection_date,
-            notes: d.notes,
-            numerator: d.numerator,
-            denominator: d.denominator,
-            verificationStatus: d.verification_status,
-            verifiedBy: d.verified_by,
-            tags: d.tags || {},
-            disaggregatedValues: d.disaggregated_values || {}
-          }));
-          return { success: true, data: mapped, source: 'supabase' };
+    const cacheKey = `datapoints_list_${indicatorId || 'all'}_${projectId || 'all'}`;
+    const cached = this.getCached<DataPoint[]>(cacheKey);
+    if (cached) return { success: true, data: cached, source: 'supabase' };
+
+    return this.dedupe(cacheKey, async () => {
+      if (supabase) {
+        try {
+          let q = supabase.from('data_points').select('*').order('collection_date', { ascending: false });
+          if (indicatorId) q = q.eq('indicator_id', indicatorId);
+          const { data, error } = await q;
+          if (!error && data !== null && data !== undefined) {
+            const mapped: DataPoint[] = data.map((d: any) => ({
+              id: d.id,
+              indicatorId: d.indicator_id,
+              actualValue: d.actual_value,
+              collectionDate: d.collection_date,
+              notes: d.notes,
+              numerator: d.numerator,
+              denominator: d.denominator,
+              verificationStatus: d.verification_status,
+              verifiedBy: d.verified_by,
+              tags: d.tags || {},
+              disaggregatedValues: d.disaggregated_values || {}
+            }));
+            this.setCache(cacheKey, mapped);
+            return { success: true, data: mapped, source: 'supabase' };
+          }
+          if (error) {
+            console.warn('[ApiClient] Supabase data points error:', error.message);
+            return { success: false, error: error.message };
+          }
+        } catch (e: any) {
+          console.warn('[ApiClient] Supabase data points query error:', e);
+          return { success: false, error: e.message };
         }
-      } catch (e) {
-        console.warn('[ApiClient] Supabase data points query error:', e);
       }
-    }
-    return { success: true, data: mealStorage.getDataPoints(indicatorId), source: 'local_cache' };
+      return { success: true, data: mealStorage.getDataPoints(indicatorId), source: 'local_cache' };
+    });
   }
 
   async saveDataPoint(dataPoint: DataPoint): Promise<ApiResponse<DataPoint>> {
     mealStorage.saveDataPoint(dataPoint);
+    this.invalidateCache('datapoints');
     if (supabase) {
       try {
         const row = {
@@ -333,6 +471,7 @@ class MealApiClient {
 
   async deleteDataPoint(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
     mealStorage.deleteDataPoint(id);
+    this.invalidateCache('datapoints');
     if (supabase) {
       try {
         await supabase.from('data_points').delete().eq('id', id);

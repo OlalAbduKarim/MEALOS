@@ -33,10 +33,14 @@ const IndicatorForm: React.FC<IndicatorFormProps> = ({ isOpen, onClose, onSubmit
   });
 
   const [formData, setFormData] = useState(getInitialState());
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       setFormData(getInitialState());
+      setFormError(null);
+      setIsSubmitting(false);
     }
   }, [initialData, isOpen]);
 
@@ -56,13 +60,15 @@ const IndicatorForm: React.FC<IndicatorFormProps> = ({ isOpen, onClose, onSubmit
     }));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+
     let finalTargetValue: string | number = formData.targetValue;
     if (formData.dataType === IndicatorDataType.Numeric || formData.dataType === IndicatorDataType.Percentage) {
         finalTargetValue = parseFloat(formData.targetValue as string);
         if (isNaN(finalTargetValue)) {
-            alert("Target value must be a number for Numeric or Percentage types.");
+            setFormError("Target value must be a valid number for Numeric or Percentage types.");
             return;
         }
     }
@@ -81,17 +87,23 @@ const IndicatorForm: React.FC<IndicatorFormProps> = ({ isOpen, onClose, onSubmit
     };
     
     if (indicatorPayload.statusThresholds.offTrackLessThan >= indicatorPayload.statusThresholds.atRiskLessThan) {
-      alert("'Off Track Less Than' threshold must be lower than 'At Risk Less Than' threshold.");
+      setFormError("'Off Track Less Than' threshold must be lower than 'At Risk Less Than' threshold.");
       return;
     }
 
-
-    if (initialData) {
-      onSubmit({ ...initialData, ...indicatorPayload });
-    } else {
-      onSubmit({ ...indicatorPayload, projectId });
+    setIsSubmitting(true);
+    try {
+      if (initialData) {
+        await onSubmit({ ...initialData, ...indicatorPayload });
+      } else {
+        await onSubmit({ ...indicatorPayload, projectId });
+      }
+      onClose();
+    } catch (err: any) {
+      setFormError(err.message || 'Failed to save indicator.');
+    } finally {
+      setIsSubmitting(false);
     }
-    onClose();
   };
 
   const dataTypeOptions: Option[] = Object.values(IndicatorDataType).map(value => ({ value, label: value }));
@@ -100,6 +112,11 @@ const IndicatorForm: React.FC<IndicatorFormProps> = ({ isOpen, onClose, onSubmit
   return (
     <Modal isOpen={isOpen} onClose={onClose} title={initialData ? 'Edit Indicator' : 'Add New Indicator'} size="lg">
       <form onSubmit={handleSubmit} className="space-y-4">
+        {formError && (
+          <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700 font-medium">
+            {formError}
+          </div>
+        )}
         <Input label="Indicator Name" id="indicatorName" name="name" value={formData.name} onChange={handleChange} required />
         <Textarea label="Description" id="indicatorDescription" name="description" value={formData.description} onChange={handleChange} required />
         <Input label="Unit of Measure" id="unitOfMeasure" name="unitOfMeasure" value={formData.unitOfMeasure} onChange={handleChange} required />
@@ -155,8 +172,10 @@ const IndicatorForm: React.FC<IndicatorFormProps> = ({ isOpen, onClose, onSubmit
         </div>
         
         <div className="flex justify-end space-x-3 pt-4">
-          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary">{initialData ? 'Save Changes' : 'Add Indicator'}</Button>
+          <Button type="button" variant="ghost" onClick={onClose} disabled={isSubmitting}>Cancel</Button>
+          <Button type="submit" variant="primary" disabled={isSubmitting}>
+            {isSubmitting ? 'Saving Indicator...' : (initialData ? 'Save Changes' : 'Add Indicator')}
+          </Button>
         </div>
       </form>
     </Modal>

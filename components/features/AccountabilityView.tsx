@@ -27,6 +27,7 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
   const [complainantName, setComplainantName] = useState('');
   const [desc, setDesc] = useState('');
   const [isSafeguarding, setIsSafeguarding] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const reload = () => {
     setComplaints(mealStorage.getComplaints(activeProject?.id));
@@ -34,9 +35,10 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
 
   const handleSaveComplaint = () => {
     if (!activeProject || !desc.trim()) {
-      alert('Description of complaint or feedback is required.');
+      setModalError('Description of complaint or feedback is required.');
       return;
     }
+    setModalError(null);
 
     const refNum = `COMP-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
     const newComplaint: AccountabilityComplaint = {
@@ -254,6 +256,11 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-xl shadow-2xl max-w-lg w-full p-6 space-y-4">
             <h3 className="text-base font-bold text-neutral-800">Log Community Feedback or Complaint</h3>
+            {modalError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
+                {modalError}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <div>

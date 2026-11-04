@@ -60,8 +60,33 @@ import { AuthModal } from './components/auth/AuthModal';
 import { mealStorage } from './services/mealStorage';
 import { accessControl } from './services/authService';
 import { UserRole, UserProfile, Organisation } from './types';
+import { useUnsavedChangesManager, UnsavedChangesContext } from './hooks/useUnsavedChanges';
+import UnsavedChangesModal from './components/ui/UnsavedChangesModal';
+
+const GLOBAL_VIEWS: FeatureViewType[] = [
+  'indicator_library', 
+  'manage_users', 
+  'manage_roles', 
+  'api_management', 
+  'audit_trail', 
+  'webhook_config', 
+  'localization_settings', 
+  'notifications_config', 
+  'task_manager_integrations', 
+  'backup_recovery_tools', 
+  'external_system_integrations', 
+  'my_tasks', 
+  'multi_project_dashboard', 
+  'pirs_templates',
+  'evaluation_management',
+  'accountability_safeguarding',
+  'risk_register'
+];
 
 const App: React.FC = () => {
+  const unsavedChanges = useUnsavedChangesManager();
+  const { confirmNavigation, showConfirmModal, cancelNavigation, proceedNavigation } = unsavedChanges;
+
   const [projects, setProjects] = useState<Project[]>([]);
   const [indicators, setIndicators] = useState<Indicator[]>([]);
   const [dataPoints, setDataPoints] = useState<DataPoint[]>([]);
@@ -81,6 +106,8 @@ const App: React.FC = () => {
 
   // Authentication & Multi-Tenant State
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => accessControl.isAuthenticated() ? accessControl.getCurrentUser() : null);
+  const [isInitialAuthResolving, setIsInitialAuthResolving] = useState<boolean>(true);
+  const [currentOrganisation, setCurrentOrganisation] = useState<Organisation | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [organisations, setOrganisations] = useState<Organisation[]>(() => mealStorage.getOrganisations());
   const [activeOrgId, setActiveOrgId] = useState(() => mealStorage.getActiveOrganisationId());
@@ -97,6 +124,57 @@ const App: React.FC = () => {
   const defaultLogFrame: Omit<LogFrameFramework, 'id' | 'projectId' | 'lastUpdated'> = { goal: '', outcomes: '', outputs: '', activities: '', goalIndicators: '', outcomeIndicators: '', outputIndicators: '', activityIndicators: '', goalMov: '', outcomeMov: '', outputMov: '', activityMov: '', goalAssumptions: '', outcomeAssumptions: '', outputAssumptions: '', activityAssumptions: '' };
   const defaultResultsChain: Omit<ResultsChainFramework, 'id' | 'projectId' | 'lastUpdated'> = { inputs: '', activities: '', outputs: '', shortTermOutcomes: '', mediumTermOutcomes: '', longTermImpact: '' };
 
+  // Sync with browser URL / history
+  const updateHistory = useCallback((tab: RibbonTabId, view: FeatureViewType | null, projId: string | null) => {
+    try {
+      const state = { tab, view, projId };
+      const params = new URLSearchParams();
+      if (tab) params.set('tab', tab);
+      if (view) params.set('view', view);
+      if (projId) params.set('project', projId);
+      const search = params.toString() ? `?${params.toString()}` : '';
+      window.history.pushState(state, '', `${window.location.pathname}${search}`);
+    } catch (e) {
+      // ignore
+    }
+  }, []);
+
+  // Browser back/forward button popstate handler
+  useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      if (event.state) {
+        const { tab, view, projId } = event.state;
+        if (tab) setActiveAppScreenTab(tab);
+        setCurrentMainView(view || null);
+        if (projId !== undefined) setActiveProjectId(projId);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [setActiveProjectId]);
+
+  // Load real organisation details whenever currentUser changes
+  useEffect(() => {
+    let isMounted = true;
+    async function loadOrg() {
+      if (currentUser?.organisationId) {
+        try {
+          const res = await mealApiClient.getOrganisation(currentUser.organisationId);
+          if (isMounted && res.data) {
+            setCurrentOrganisation(res.data);
+            setActiveOrgId(res.data.id);
+          }
+        } catch (e) {
+          console.warn('Could not load user organisation:', e);
+        }
+      } else {
+        if (isMounted) setCurrentOrganisation(null);
+      }
+    }
+    loadOrg();
+    return () => { isMounted = false; };
+  }, [currentUser]);
+
   // Listen to Auth State Changes
   useEffect(() => {
     const unsubscribe = accessControl.onAuthChange((session) => {
@@ -107,6 +185,7 @@ const App: React.FC = () => {
           setActiveOrgId(session.user.organisationId);
         }
       }
+      setIsInitialAuthResolving(false);
     });
     return unsubscribe;
   }, []);
@@ -114,12 +193,12 @@ const App: React.FC = () => {
   const initializeData = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [projRes, indRes, dpRes, storiesRes, lessonsRes, orgsRes] = await Promise.all([
-        mealApiClient.getProjects(),
+      const orgId = currentUser?.organisationId || activeOrgId || undefined;
+      // Fetch essential application data first for fast load times
+      const [projRes, indRes, dpRes, orgsRes] = await Promise.all([
+        mealApiClient.getProjects(orgId),
         mealApiClient.getIndicators(),
         mealApiClient.getDataPoints(),
-        mealApiClient.getSuccessStories(),
-        mealApiClient.getLessonsLearned(),
         mealApiClient.getOrganisations()
       ]);
 
@@ -127,8 +206,6 @@ const App: React.FC = () => {
       setProjects(projectsData);
       setIndicators(indRes.data || []);
       setDataPoints(dpRes.data || []);
-      setSuccessStories(storiesRes.data || []);
-      setLessonsLearned(lessonsRes.data || []);
       
       if (orgsRes.data && orgsRes.data.length > 0) {
         setOrganisations(orgsRes.data);
@@ -147,7 +224,7 @@ const App: React.FC = () => {
       setProjectsLoaded(true);
       setIsLoading(false);
     }
-  }, [activeProjectId, setActiveProjectId]);
+  }, [activeProjectId, setActiveProjectId, currentUser, activeOrgId]);
 
   useEffect(() => {
     initializeData();
@@ -188,39 +265,16 @@ const App: React.FC = () => {
     };
   }, [activeProjectId]);
 
-  const globalViews: FeatureViewType[] = [
-    'indicator_library', 
-    'manage_users', 
-    'manage_roles', 
-    'api_management', 
-    'audit_trail', 
-    'webhook_config', 
-    'localization_settings', 
-    'notifications_config', 
-    'task_manager_integrations', 
-    'backup_recovery_tools', 
-    'external_system_integrations', 
-    'my_tasks', 
-    'multi_project_dashboard', 
-    'pirs_templates',
-    'evaluation_management',
-    'accountability_safeguarding',
-    'risk_register'
-  ];
-
   useEffect(() => {
     if (!activeProjectId) { 
-      if (!currentMainView || !globalViews.includes(currentMainView)) {
+      if (!currentMainView || !GLOBAL_VIEWS.includes(currentMainView)) {
         setCurrentMainView(null);
       }
-      setActiveAppScreenTab('home');
-    } else { 
-      if (activeAppScreenTab === 'home') {
-         setActiveAppScreenTab('project_home');
+      if (activeAppScreenTab !== 'home' && (!currentMainView || !GLOBAL_VIEWS.includes(currentMainView))) {
+        setActiveAppScreenTab('home');
       }
     }
-  }, [activeProjectId, currentMainView, activeAppScreenTab, globalViews]);
-
+  }, [activeProjectId, currentMainView, activeAppScreenTab]);
 
   const activeProject = useMemo(() => {
     if (!activeProjectId) return null;
@@ -310,30 +364,70 @@ const App: React.FC = () => {
   const handleSignOut = useCallback(async () => {
     await accessControl.signOut();
     setCurrentUser(null);
+    setCurrentOrganisation(null);
+    mealApiClient.clearCache();
   }, []);
 
   const handleSelectProject = useCallback((projectId: string) => {
-    setActiveProjectId(projectId);
-    if (currentMainView && !globalViews.includes(currentMainView)) {
-        setCurrentMainView(null); 
-    } else if (!currentMainView && activeAppScreenTab !== 'project_home') {
-         setCurrentMainView(null);
-    }
-    setActiveAppScreenTab('project_home');
-  }, [setActiveProjectId, currentMainView, globalViews, activeAppScreenTab]);
+    confirmNavigation(() => {
+      setActiveProjectId(projectId);
+      setCurrentMainView(null);
+      setActiveAppScreenTab('project_home');
+      updateHistory('project_home', null, projectId);
+    });
+  }, [confirmNavigation, setActiveProjectId, updateHistory]);
 
-  const handleGoHome = () => {
-    setActiveProjectId(null); setCurrentMainView(null); setActiveAppScreenTab('home');
-  };
+  const handleGoHome = useCallback(() => {
+    confirmNavigation(() => {
+      setActiveProjectId(null);
+      setCurrentMainView(null);
+      setActiveAppScreenTab('home');
+      updateHistory('home', null, null);
+    });
+  }, [confirmNavigation, setActiveProjectId, updateHistory]);
 
-  const handleTabSelect = (tabId: RibbonTabId) => {
-    setActiveAppScreenTab(tabId);
-    if (tabId === 'home') {
-        if (currentMainView && !globalViews.includes(currentMainView)) setCurrentMainView(null);
-    } else if (tabId === 'project_home' && activeProjectId) {
-        if (!currentMainView || (currentMainView && globalViews.includes(currentMainView))) setCurrentMainView(null); 
-    }
-  };
+  const handleTabSelect = useCallback((tabId: RibbonTabId) => {
+    confirmNavigation(() => {
+      setActiveAppScreenTab(tabId);
+      switch (tabId) {
+        case 'home':
+          setActiveProjectId(null);
+          setCurrentMainView(null);
+          updateHistory('home', null, null);
+          break;
+        case 'project_home':
+          setCurrentMainView(null);
+          updateHistory('project_home', null, activeProjectId);
+          break;
+        case 'frameworks':
+          setCurrentMainView('logframe_designer');
+          updateHistory('frameworks', 'logframe_designer', activeProjectId);
+          break;
+        case 'data_management':
+          setCurrentMainView('form_builder');
+          updateHistory('data_management', 'form_builder', activeProjectId);
+          break;
+        case 'analysis_reporting':
+          setCurrentMainView('view_dashboards');
+          updateHistory('analysis_reporting', 'view_dashboards', activeProjectId);
+          break;
+        case 'learning_collaboration':
+          setCurrentMainView('success_stories_repo');
+          updateHistory('learning_collaboration', 'success_stories_repo', activeProjectId);
+          break;
+        case 'task_project_management':
+          setCurrentMainView('my_tasks');
+          updateHistory('task_project_management', 'my_tasks', activeProjectId);
+          break;
+        case 'admin':
+          setCurrentMainView('manage_users');
+          updateHistory('admin', 'manage_users', activeProjectId);
+          break;
+        default:
+          break;
+      }
+    });
+  }, [confirmNavigation, activeProjectId, updateHistory, setActiveProjectId]);
 
   const logAudit = useCallback((params: { action: string; entityType: string; entityId: string; details: string; performedBy?: string }) => {
     mealStorage.logAudit(
@@ -566,7 +660,6 @@ const App: React.FC = () => {
   const handleLoadFrameworkTemplate = useCallback((type: FrameworkTemplateType, templateData: any) => {
     if (!activeProject) {
         setError("Please select or create a project first to load a template into.");
-        // alert("Please select or create a project first to load a template into.");
         return;
     }
     setError(null); // Clear previous errors
@@ -619,27 +712,30 @@ const App: React.FC = () => {
         {
           id: 'g_general_tools_home', title: 'General Tools',
           buttons: [
-             { id: 'b_global_indicator_lib_home', label: 'Indicator Library', icon: <BookOpenIcon className="w-5 h-5 mb-1"/>, onClick: () => { setCurrentMainView('indicator_library'); setActiveAppScreenTab('home');}, tooltip: 'View all indicators across all projects' },
-             { id: 'b_global_multi_proj_dash_home', label: 'Multi-Project View', icon: <CollectionIcon className="w-5 h-5 mb-1"/>, onClick: () => { setCurrentMainView('multi_project_dashboard'); setActiveAppScreenTab('home');}, tooltip: 'Compare indicators across multiple projects' },
-             { id: 'b_global_evaluations_home', label: 'Evaluations', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: () => { setCurrentMainView('evaluation_management'); setActiveAppScreenTab('home'); }, tooltip: 'Portfolio evaluation studies (OECD-DAC)' },
-             { id: 'b_global_fcm_home', label: 'Safeguarding / FCM', icon: <ShieldCheckIcon className="w-5 h-5 mb-1 text-rose-600"/>, onClick: () => { setCurrentMainView('accountability_safeguarding'); setActiveAppScreenTab('home'); }, tooltip: 'Complaints and community feedback mechanism' },
-             { id: 'b_pirs_templates_home', label: 'PIRS Templates', icon: <DocumentDuplicateIcon className="w-5 h-5 mb-1"/>, onClick: () => { setCurrentMainView('pirs_templates'); setActiveAppScreenTab('home'); }, tooltip: 'View PIRS templates (Global)' },
+             { id: 'b_global_indicator_lib_home', label: 'Indicator Library', icon: <BookOpenIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('indicator_library'); setActiveAppScreenTab('home'); updateHistory('home', 'indicator_library', null); }), tooltip: 'View all indicators across all projects' },
+             { id: 'b_global_multi_proj_dash_home', label: 'Multi-Project View', icon: <CollectionIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('multi_project_dashboard'); setActiveAppScreenTab('home'); updateHistory('home', 'multi_project_dashboard', null); }), tooltip: 'Compare indicators across multiple projects' },
+             { id: 'b_global_evaluations_home', label: 'Evaluations', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('evaluation_management'); setActiveAppScreenTab('home'); updateHistory('home', 'evaluation_management', null); }), tooltip: 'Portfolio evaluation studies (OECD-DAC)' },
+             { id: 'b_global_fcm_home', label: 'Safeguarding / FCM', icon: <ShieldCheckIcon className="w-5 h-5 mb-1 text-rose-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('accountability_safeguarding'); setActiveAppScreenTab('home'); updateHistory('home', 'accountability_safeguarding', null); }), tooltip: 'Complaints and community feedback mechanism' },
+             { id: 'b_pirs_templates_home', label: 'PIRS Templates', icon: <DocumentDuplicateIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('pirs_templates'); setActiveAppScreenTab('home'); updateHistory('home', 'pirs_templates', null); }), tooltip: 'View PIRS templates (Global)' },
           ]
         },
          {
             id: 'g_system_access_home', title: 'System Admin',
              buttons: [
-                { id: 'b_admin_users_home', label: 'Users & Roles', icon: <UsersIcon className="w-5 h-5 mb-1"/>, onClick: () => { setActiveAppScreenTab('admin'); setCurrentMainView('manage_users'); }, tooltip: 'Manage system users and roles (Admin)' },
-                { id: 'b_app_settings_home', label: 'System Settings', icon: <SettingsIcon className="w-5 h-5 mb-1"/>, onClick: () => { setActiveAppScreenTab('admin'); setCurrentMainView('localization_settings');}, tooltip: 'Global application settings (e.g. localization, audit trail) (Admin)' },
+                { id: 'b_admin_users_home', label: 'Users & Roles', icon: <UsersIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setActiveAppScreenTab('admin'); setCurrentMainView('manage_users'); updateHistory('admin', 'manage_users', null); }), tooltip: 'Manage system users and roles (Admin)' },
+                { id: 'b_app_settings_home', label: 'System Settings', icon: <SettingsIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setActiveAppScreenTab('admin'); setCurrentMainView('localization_settings'); updateHistory('admin', 'localization_settings', null); }), tooltip: 'Global application settings (e.g. localization, audit trail) (Admin)' },
              ]
          }
       ]
     },
-  ], [handleOpenModal, setCurrentMainView, setActiveAppScreenTab]);
+  ], [handleOpenModal, setCurrentMainView, setActiveAppScreenTab, confirmNavigation, updateHistory]);
 
   const projectScreenRibbonTabs = useMemo((): RibbonTabConfig[] => {
     const createViewSetter = (view: FeatureViewType | null) => () => {
+      confirmNavigation(() => {
         setCurrentMainView(view);
+        updateHistory(activeAppScreenTab, view, activeProjectId);
+      });
     };
     
     const isProjectContext = !!activeProject; 
@@ -800,29 +896,43 @@ const App: React.FC = () => {
         ]
       }
     ];
-  }, [activeProject, handleOpenModal, handleGoHome, setCurrentMainView, setActiveAppScreenTab]); 
+  }, [activeProject, handleOpenModal, handleGoHome, setCurrentMainView, setActiveAppScreenTab, confirmNavigation, updateHistory, activeAppScreenTab, activeProjectId]); 
   
   const currentRibbonTabs = useMemo(() => {
-    const isGlobalViewActive = currentMainView && globalViews.includes(currentMainView);
+    const isGlobalViewActive = currentMainView && GLOBAL_VIEWS.includes(currentMainView);
     if (activeProject || isGlobalViewActive) {
       return projectScreenRibbonTabs;
     }
     return homeScreenRibbonTabs;
-  }, [activeProject, currentMainView, globalViews, homeScreenRibbonTabs, projectScreenRibbonTabs]);
+  }, [activeProject, currentMainView, homeScreenRibbonTabs, projectScreenRibbonTabs]);
   
 
   const renderMainContent = () => {
+    if (isInitialAuthResolving) {
+      return (
+        <div className="flex flex-col justify-center items-center h-80 text-center px-4">
+          <div className="flex items-center gap-2 mb-3">
+            <span className="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></span>
+            <span className="text-sm font-bold tracking-wider text-neutral-800">MEAL INSIGHTS OS</span>
+          </div>
+          <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-primary mb-3"></div>
+          <p className="text-neutral-700 font-medium">Resolving authenticated session and institutional profile...</p>
+          <p className="text-neutral-500 text-xs mt-1">Connecting to Supabase live data store</p>
+        </div>
+      );
+    }
+
     if ((!projectsLoaded && !activeProjectId) || (activeProjectId && isLoading && !activeTheoryOfChange && !activeLogFrame && !activeResultsChain)) { 
       return (
         <div className="flex justify-center items-center h-64">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
-          <p className="ml-4 text-neutral-600">Loading data...</p>
+          <p className="ml-4 text-neutral-600 font-medium">Loading organization workspace...</p>
         </div>
       );
     }
     
     // Handle specific implemented views
-    if (activeProject || (currentMainView && globalViews.includes(currentMainView))) { 
+    if (activeProject || (currentMainView && GLOBAL_VIEWS.includes(currentMainView))) { 
         switch(currentMainView) {
             // Data Lifecycle & Collection
             case 'form_builder':
@@ -1004,34 +1114,45 @@ const App: React.FC = () => {
 
 
   return (
-    <div className="flex flex-col min-h-screen bg-neutral-100 text-neutral-800">
-      {/* Institutional Multi-Org & Authentication Header */}
-      <div className="bg-neutral-900 text-white px-4 py-2 border-b border-neutral-700 text-xs flex flex-wrap justify-between items-center gap-2 print:hidden">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2 font-bold tracking-wider text-sm text-primary-300">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
-            MEAL INSIGHTS OS
-          </div>
-          <span className="text-neutral-500">|</span>
-          <div className="flex items-center gap-1.5">
-            <span className="text-neutral-400 font-medium">Organisation:</span>
-            {organisations.length > 0 ? (
-              <select
-                value={activeOrgId}
-                onChange={(e) => handleOrgChange(e.target.value)}
-                className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded px-2 py-0.5 text-xs font-semibold focus:outline-none focus:border-primary-400 cursor-pointer"
-              >
-                {organisations.map(org => (
-                  <option key={org.id} value={org.id}>{org.name}</option>
-                ))}
-              </select>
-            ) : (
-              <span className="text-neutral-400 italic">No organisation yet</span>
-            )}
-          </div>
-          {activeProject && (
-            <>
-              <span className="text-neutral-500">|</span>
+    <UnsavedChangesContext.Provider value={unsavedChanges}>
+      <div className="flex flex-col min-h-screen bg-neutral-100 text-neutral-800">
+        {/* Institutional Multi-Org & Authentication Header */}
+        <div className="bg-neutral-900 text-white px-4 py-2 border-b border-neutral-700 text-xs flex flex-wrap justify-between items-center gap-2 print:hidden">
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 font-bold tracking-wider text-sm text-primary-300">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
+              MEAL INSIGHTS OS
+            </div>
+            <span className="text-neutral-500">|</span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-neutral-400 font-medium">Organisation:</span>
+              {currentUser && !currentUser.organisationId && !currentOrganisation ? (
+                <span className="font-medium text-amber-300 bg-amber-950/80 px-2 py-0.5 rounded border border-amber-800" title="Account created, pending admin assignment to an institutional tenant">
+                  Unassigned (Awaiting Assignment)
+                </span>
+              ) : currentUser?.role === 'platform_admin' ? (
+                organisations.length > 0 ? (
+                  <select
+                    value={activeOrgId}
+                    onChange={(e) => handleOrgChange(e.target.value)}
+                    className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded px-2 py-0.5 text-xs font-semibold focus:outline-none focus:border-primary-400 cursor-pointer"
+                  >
+                    {organisations.map(org => (
+                      <option key={org.id} value={org.id}>{org.name}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="text-neutral-400 italic">No organisation yet</span>
+                )
+              ) : (
+                <span className="font-semibold text-neutral-200 bg-neutral-800 px-2 py-0.5 rounded border border-neutral-700">
+                  {currentOrganisation?.name || (organisations.find(o => o.id === activeOrgId)?.name) || (currentUser ? 'Oak Foundation' : 'Guest Workspace')}
+                </span>
+              )}
+            </div>
+            {activeProject && (
+              <>
+                <span className="text-neutral-500">|</span>
               <div className="flex items-center gap-1.5 text-neutral-300">
                 <span className="text-neutral-400">Project:</span>
                 <span className="font-semibold text-emerald-300 bg-neutral-800 px-2 py-0.5 rounded border border-neutral-700 truncate max-w-xs">{activeProject.name}</span>
@@ -1130,11 +1251,11 @@ const App: React.FC = () => {
       />
       
       <div className="flex-grow overflow-y-auto">
-        {isLoading && modalState.type === null && ( // Show global loader only if not a modal operation
-            <div className="fixed inset-0 bg-black bg-opacity-20 flex items-center justify-center z-[100]">
-                <div className="animate-spin rounded-full h-10 w-10 border-t-2 border-b-2 border-white"></div>
-                <span className="ml-3 text-white">Processing...</span>
-            </div>
+        {isLoading && modalState.type === null && (
+          <div className="fixed top-12 right-4 bg-neutral-900/90 text-white border border-neutral-700 px-3 py-1.5 rounded-full shadow-lg z-[90] flex items-center gap-2 text-xs backdrop-blur-xs pointer-events-none transition-all">
+            <div className="animate-spin rounded-full h-3 w-3 border-2 border-primary border-t-transparent"></div>
+            <span className="text-neutral-200 font-medium">Syncing with Supabase...</span>
+          </div>
         )}
         {error && (
             <div className="fixed bottom-4 right-4 bg-red-500 text-white p-3 rounded-md shadow-lg z-[100] max-w-sm">
@@ -1232,7 +1353,15 @@ const App: React.FC = () => {
         onClose={() => setIsAuthModalOpen(false)}
         onAuthSuccess={initializeData}
       />
+
+      {/* --- Unsaved Changes Navigation Confirmation Modal --- */}
+      <UnsavedChangesModal
+        isOpen={showConfirmModal}
+        onConfirm={proceedNavigation}
+        onCancel={cancelNavigation}
+      />
     </div>
+    </UnsavedChangesContext.Provider>
   );
 };
 

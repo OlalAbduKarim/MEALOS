@@ -18,25 +18,56 @@ const ProjectForm: React.FC<ProjectFormProps> = ({ isOpen, onClose, onSubmit, in
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     setFormError(null);
+    setIsSubmitting(false);
     if (initialData) {
       setName(initialData.name);
       setDescription(initialData.description);
       setStartDate(initialData.startDate);
       setEndDate(initialData.endDate);
     } else {
+      // Check session draft
+      try {
+        const draft = window?.sessionStorage?.getItem('meal_draft_new_project');
+        if (draft) {
+          const parsed = JSON.parse(draft);
+          setName(parsed.name || '');
+          setDescription(parsed.description || '');
+          setStartDate(parsed.startDate || new Date().toISOString().split('T')[0]);
+          setEndDate(parsed.endDate || new Date(new Date().setFullYear(new Date().getFullYear() + 1)).toISOString().split('T')[0]);
+          return;
+        }
+      } catch (e) {
+        // ignore
+      }
       // Reset form for new project
       setName('');
       setDescription('');
       const today = new Date().toISOString().split('T')[0];
       setStartDate(today);
-      setEndDate(new Date(new Date().setFullYear(new Date().getFullYear() + 1)).toISOString().split('T')[0]); // Default to one year from today
+      setEndDate(new Date(new Date().setFullYear(new Date().getFullYear() + 1)).toISOString().split('T')[0]);
     }
-  }, [initialData, isOpen]); // Depend on isOpen to reset when modal reopens
+  }, [initialData, isOpen]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  // Preserve draft on input change when creating
+  const handleNameChange = (val: string) => {
+    setName(val);
+    if (!initialData && typeof window !== 'undefined') {
+      window.sessionStorage?.setItem('meal_draft_new_project', JSON.stringify({ name: val, description, startDate, endDate }));
+    }
+  };
+
+  const handleDescChange = (val: string) => {
+    setDescription(val);
+    if (!initialData && typeof window !== 'undefined') {
+      window.sessionStorage?.setItem('meal_draft_new_project', JSON.stringify({ name, description: val, startDate, endDate }));
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     if (new Date(startDate) > new Date(endDate)) {
@@ -44,12 +75,20 @@ const ProjectForm: React.FC<ProjectFormProps> = ({ isOpen, onClose, onSubmit, in
       return;
     }
     const projectData = { name, description, startDate, endDate };
-    if (initialData) {
-      onSubmit({ ...initialData, ...projectData });
-    } else {
-      onSubmit(projectData);
+    setIsSubmitting(true);
+    try {
+      if (initialData) {
+        await onSubmit({ ...initialData, ...projectData });
+      } else {
+        await onSubmit(projectData);
+        window.sessionStorage?.removeItem('meal_draft_new_project');
+      }
+      onClose();
+    } catch (err: any) {
+      setFormError(err.message || 'Failed to save project.');
+    } finally {
+      setIsSubmitting(false);
     }
-    onClose();
   };
 
   return (
@@ -64,15 +103,15 @@ const ProjectForm: React.FC<ProjectFormProps> = ({ isOpen, onClose, onSubmit, in
           label="Project Name" 
           id="projectName" 
           value={name} 
-          onChange={(e) => setName(e.target.value)} 
+          onChange={(e) => handleNameChange(e.target.value)} 
           required 
-          placeholder="e.g., Community Health Initiative"
+          placeholder="e.g., Maternal & Child Health Initiative"
         />
         <Textarea 
           label="Project Description" 
           id="projectDescription" 
           value={description} 
-          onChange={(e) => setDescription(e.target.value)} 
+          onChange={(e) => handleDescChange(e.target.value)} 
           required 
           rows={4}
           placeholder="Briefly describe the project's goals and scope."
@@ -96,8 +135,10 @@ const ProjectForm: React.FC<ProjectFormProps> = ({ isOpen, onClose, onSubmit, in
           />
         </div>
         <div className="flex justify-end space-x-3 pt-4">
-          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary">{initialData ? 'Save Changes' : 'Create Project'}</Button>
+          <Button type="button" variant="ghost" onClick={onClose} disabled={isSubmitting}>Cancel</Button>
+          <Button type="submit" variant="primary" disabled={isSubmitting}>
+            {isSubmitting ? 'Saving Project...' : (initialData ? 'Save Changes' : 'Create Project')}
+          </Button>
         </div>
       </form>
     </Modal>

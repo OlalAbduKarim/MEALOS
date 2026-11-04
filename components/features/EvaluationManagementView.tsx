@@ -30,16 +30,22 @@ export const EvaluationManagementView: React.FC<EvaluationManagementViewProps> =
   const [newLead, setNewLead] = useState('');
   const [newFindings, setNewFindings] = useState('');
   const [selectedCriteria, setSelectedCriteria] = useState<string[]>(['Relevance', 'Effectiveness']);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const reload = () => {
     setEvaluations(mealStorage.getEvaluations(activeProject?.id));
   };
 
   const handleSaveEvaluation = () => {
-    if (!activeProject || !newTitle.trim()) {
-      alert('Evaluation title is required.');
+    if (!activeProject) {
+      setModalError('Active project is required.');
       return;
     }
+    if (!newTitle.trim()) {
+      setModalError('Evaluation title is required.');
+      return;
+    }
+    setModalError(null);
 
     const created: Evaluation = {
       id: `eval_${Date.now()}`,
@@ -206,6 +212,11 @@ export const EvaluationManagementView: React.FC<EvaluationManagementViewProps> =
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-xl shadow-2xl max-w-lg w-full p-6 space-y-4">
             <h3 className="text-base font-bold text-neutral-800">Commission / Register New Evaluation</h3>
+            {modalError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
+                {modalError}
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-neutral-700 mb-1">Study Title *</label>

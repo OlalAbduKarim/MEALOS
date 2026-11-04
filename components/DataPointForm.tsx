@@ -30,10 +30,14 @@ const DataPointForm: React.FC<DataPointFormProps> = ({ isOpen, onClose, onSubmit
   };
   
   const [formData, setFormData] = useState(getInitialState());
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       setFormData(getInitialState());
+      setFormError(null);
+      setIsSubmitting(false);
     }
   }, [isOpen, indicator.disaggregationCategories]);
 
@@ -52,28 +56,29 @@ const DataPointForm: React.FC<DataPointFormProps> = ({ isOpen, onClose, onSubmit
     }));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     let finalActualValue: string | number = formData.actualValue;
 
     if (indicator.dataType === IndicatorDataType.Numeric || indicator.dataType === IndicatorDataType.Percentage) {
         finalActualValue = parseFloat(formData.actualValue as string);
         if (isNaN(finalActualValue)) {
-            alert("Actual value must be a number for this indicator type.");
+            setFormError("Actual value must be a valid number for this indicator type.");
             return;
         }
         // Basic Min/Max Validation
         if (indicator.minValue !== undefined && finalActualValue < indicator.minValue) {
-            alert(`Actual value (${finalActualValue}) cannot be less than the minimum value (${indicator.minValue}).`);
+            setFormError(`Actual value (${finalActualValue}) cannot be less than the minimum value (${indicator.minValue}).`);
             return;
         }
         if (indicator.maxValue !== undefined && finalActualValue > indicator.maxValue) {
-            alert(`Actual value (${finalActualValue}) cannot be greater than the maximum value (${indicator.maxValue}).`);
+            setFormError(`Actual value (${finalActualValue}) cannot be greater than the maximum value (${indicator.maxValue}).`);
             return;
         }
         if (indicator.dataType === IndicatorDataType.Percentage) {
             if (finalActualValue < 0 || finalActualValue > 100) {
-                 alert("Percentage value must be between 0 and 100.");
+                 setFormError("Percentage value must be between 0 and 100.");
                  return;
             }
         }
@@ -83,25 +88,36 @@ const DataPointForm: React.FC<DataPointFormProps> = ({ isOpen, onClose, onSubmit
     if (indicator.disaggregationCategories && indicator.disaggregationCategories.length > 0) {
       for (const category of indicator.disaggregationCategories) {
         if (!formData.tags[category] && String(formData.tags[category]).trim() === '') {
-          alert(`Please provide a value for the disaggregation category: "${category}".`);
+          setFormError(`Please provide a value for the disaggregation category: "${category}".`);
           return;
         }
       }
     }
 
-
-    onSubmit({
-      actualValue: finalActualValue,
-      collectionDate: formData.collectionDate,
-      notes: formData.notes,
-      tags: formData.tags,
-    });
-    onClose();
+    setIsSubmitting(true);
+    try {
+      await onSubmit({
+        actualValue: finalActualValue,
+        collectionDate: formData.collectionDate,
+        notes: formData.notes,
+        tags: formData.tags,
+      });
+      onClose();
+    } catch (err: any) {
+      setFormError(err.message || 'Failed to save data point.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title={`Add Data for: ${indicator.name}`} size="lg">
       <form onSubmit={handleSubmit} className="space-y-4">
+        {formError && (
+          <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700 font-medium">
+            {formError}
+          </div>
+        )}
         {indicator.dataType === IndicatorDataType.Numeric && (
           <Input label="Actual Value (Numeric)" id="actualValue" name="actualValue" type="number" step="any" value={formData.actualValue as string} onChange={handleChange} required />
         )}
@@ -134,8 +150,10 @@ const DataPointForm: React.FC<DataPointFormProps> = ({ isOpen, onClose, onSubmit
         )}
         
         <div className="flex justify-end space-x-3 pt-4">
-          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary">Save Data Point</Button>
+          <Button type="button" variant="ghost" onClick={onClose} disabled={isSubmitting}>Cancel</Button>
+          <Button type="submit" variant="primary" disabled={isSubmitting}>
+            {isSubmitting ? 'Saving Data Point...' : 'Save Data Point'}
+          </Button>
         </div>
       </form>
     </Modal>

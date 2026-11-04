@@ -30,6 +30,7 @@ export const ImportDataView: React.FC<ImportDataViewProps> = ({
   const [notesColumn, setNotesColumn] = useState<string>('');
 
   const [importResults, setImportResults] = useState<{ imported: number; errors: number; details: string[] } | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
 
   const sampleCsvData = `Date,Value,District,Notes
 2024-01-15,120,Central District,Routine clinic monthly total
@@ -40,11 +41,14 @@ export const ImportDataView: React.FC<ImportDataViewProps> = ({
 
   const handleLoadSample = () => {
     setCsvText(sampleCsvData);
+    setImportError(null);
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImportError(null);
+
     const reader = new FileReader();
     reader.onload = (event) => {
       const text = event.target?.result as string;
@@ -54,14 +58,15 @@ export const ImportDataView: React.FC<ImportDataViewProps> = ({
   };
 
   const parseCsv = () => {
+    setImportError(null);
     if (!csvText.trim()) {
-      alert('Please provide CSV data by file or text.');
+      setImportError('Please provide CSV data by file or text.');
       return;
     }
 
     const lines = csvText.trim().split('\n').map(l => l.trim()).filter(Boolean);
     if (lines.length < 2) {
-      alert('CSV must contain a header row and at least one data row.');
+      setImportError('CSV must contain a header row and at least one data row.');
       return;
     }
 
@@ -97,12 +102,13 @@ export const ImportDataView: React.FC<ImportDataViewProps> = ({
   };
 
   const handleExecuteImport = async () => {
+    setImportError(null);
     if (!selectedIndicatorId) {
-      alert('Please select a target indicator for the imported values.');
+      setImportError('Please select a target indicator for the imported values.');
       return;
     }
     if (!valueColumn) {
-      alert('Please specify which column represents the Actual Value.');
+      setImportError('Please specify which column represents the Actual Value.');
       return;
     }
 
@@ -194,6 +200,12 @@ export const ImportDataView: React.FC<ImportDataViewProps> = ({
           </span>
         </div>
       </div>
+
+      {importError && (
+        <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-lg">
+          {importError}
+        </div>
+      )}
 
       {/* Step 1: Upload / Paste */}
       {step === 'upload' && (

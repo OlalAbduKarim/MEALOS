@@ -22,6 +22,7 @@ export const DataCleaningToolsView: React.FC<DataCleaningToolsViewProps> = ({
   const [correctedVal, setCorrectedVal] = useState<string>('');
   const [correctionJustification, setCorrectionJustification] = useState<string>('');
   const [dismissedIssueIds, setDismissedIssueIds] = useState<string[]>([]);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   // Filter project-specific data points
   const projectPoints = useMemo(() => {
@@ -155,9 +156,10 @@ export const DataCleaningToolsView: React.FC<DataCleaningToolsViewProps> = ({
   const handleResolveIssue = async (issue: DataQualityIssue, action: 'correct' | 'dismiss') => {
     if (action === 'correct') {
       if (!correctedVal.trim() || !correctionJustification.trim()) {
-        alert('Please provide the corrected value and an audit justification.');
+        setModalError('Please provide the corrected value and an audit justification.');
         return;
       }
+      setModalError(null);
 
       const dp = projectPoints.find(p => p.id === issue.recordId);
       if (dp && onUpdateDataPoint) {
@@ -371,6 +373,12 @@ export const DataCleaningToolsView: React.FC<DataCleaningToolsViewProps> = ({
               <p><strong>Flagged Issue:</strong> {selectedIssue.message}</p>
               <p><strong>Current Recorded Value:</strong> <span className="font-mono font-bold text-red-600">{String(selectedIssue.value)}</span></p>
             </div>
+
+            {modalError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
+                {modalError}
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-neutral-700 mb-1">

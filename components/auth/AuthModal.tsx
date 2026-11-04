@@ -136,7 +136,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
                 id="auth_org"
                 value={orgName}
                 onChange={(e) => setOrgName(e.target.value)}
-                placeholder="e.g. Save Communities International"
+                placeholder="e.g. Oak Foundation"
                 required
               />
               <div>
@@ -148,14 +148,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
                   onChange={(e) => setRole(e.target.value as UserRole)}
                   className="w-full border border-neutral-300 rounded px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary"
                 >
-                  <option value="meal_officer">MEAL Lead / Officer (Full Framework & Data Tools)</option>
-                  <option value="project_manager">Project Manager (Timeline & Workplan Supervisor)</option>
-                  <option value="reviewer">Data Quality Reviewer (Verification & Approval)</option>
-                  <option value="enumerator">Field Enumerator (Data Collection & Submissions)</option>
-                  <option value="org_admin">Organisation Administrator (Full Tenant Admin)</option>
+                  <option value="meal_officer">MEAL Officer (M&E Frameworks & Indicators)</option>
+                  <option value="project_manager">Project Manager (Timeline & Workplan)</option>
+                  <option value="reviewer">Data Quality Reviewer (Verification)</option>
+                  <option value="enumerator">Field Enumerator (Data Collection)</option>
                   <option value="analyst">Statistical Analyst (Dashboards & Analysis)</option>
-                  <option value="viewer">Donor / Read-Only Auditor</option>
+                  <option value="viewer">Donor / Auditor (Read-Only)</option>
                 </select>
+                <p className="mt-1 text-[11px] text-neutral-500">
+                  Administrative roles (Org Admin, Platform Admin) must be granted by an existing administrator.
+                </p>
               </div>
             </>
           )}
