@@ -845,9 +845,10 @@ const App: React.FC = () => {
       if (!res.success) {
         throw new Error(res.error || "Failed to save data point to Supabase.");
       }
-      setDataPoints(prev => [newDp, ...prev]);
+      const savedDp = res.data || newDp;
+      setDataPoints(prev => [savedDp, ...prev]);
       setDataPointsMeta(prev => ({ ...prev, totalCount: prev.totalCount + 1 }));
-      logAudit({ action: 'CREATE', entityType: 'datapoint', entityId: newDp.id, details: `Added data point: ${newDp.actualValue} for indicator ${newDp.indicatorId}`, performedBy: activeRole });
+      logAudit({ action: 'CREATE', entityType: 'datapoint', entityId: savedDp.id, details: `Added data point: ${savedDp.actualValue} for indicator ${savedDp.indicatorId}`, performedBy: activeRole });
     } catch (e: any) {
       const msg = e.message || "Failed to save data point.";
       setError(msg);
@@ -873,8 +874,9 @@ const App: React.FC = () => {
       if (!res.success) {
         throw new Error(res.error || "Failed to update data point in Supabase.");
       }
-      setDataPoints(prev => prev.map(dp => dp.id === dpWithProject.id ? dpWithProject : dp));
-      logAudit({ action: 'UPDATE', entityType: 'datapoint', entityId: dpWithProject.id, details: `Cleaned/Updated data point ${dpWithProject.id}: ${dpWithProject.actualValue} (${dpWithProject.verificationStatus})`, performedBy: activeRole });
+      const savedDp = res.data || dpWithProject;
+      setDataPoints(prev => prev.map(dp => dp.id === savedDp.id ? savedDp : dp));
+      logAudit({ action: 'UPDATE', entityType: 'datapoint', entityId: savedDp.id, details: `Cleaned/Updated data point ${savedDp.id}: ${savedDp.actualValue} (${savedDp.verificationStatus})`, performedBy: activeRole });
     } catch (e: any) {
       const msg = e.message || "Failed to update data point.";
       setError(msg);
@@ -890,9 +892,10 @@ const App: React.FC = () => {
     if (!modalData?.indicator?.id) { setError("Indicator information missing."); return; }
     await handleAddDataPointRaw({
       ...dataPointData,
-      indicatorId: modalData.indicator.id
+      indicatorId: modalData.indicator.id,
+      projectId: modalData.indicator.projectId || activeProjectId || undefined
     });
-  }, [modalState.data, handleAddDataPointRaw]);
+  }, [modalState.data, handleAddDataPointRaw, activeProjectId]);
 
   // Success Story CRUD (Supabase)
   const handleAddSuccessStory = useCallback(async (storyData: Omit<SuccessStory, 'id' | 'projectId'>) => {
@@ -1465,7 +1468,7 @@ const App: React.FC = () => {
 
             // Evaluation, Accountability & Learning
             case 'evaluation_management':
-                return <EvaluationManagementView activeProject={activeProject} />;
+                return <EvaluationManagementView activeProject={activeProject} projects={projects} onSelectProject={handleSelectProject} />;
             case 'accountability_safeguarding':
                 return <AccountabilityView activeProject={activeProject} />;
             case 'success_stories_repo':
@@ -1515,7 +1518,7 @@ const App: React.FC = () => {
       );
     }
     if (currentMainView === 'evaluation_management') {
-      return <EvaluationManagementView activeProject={activeProject} />;
+      return <EvaluationManagementView activeProject={activeProject} projects={projects} onSelectProject={handleSelectProject} />;
     }
     if (currentMainView === 'accountability_safeguarding') {
       return <AccountabilityView activeProject={activeProject} />;

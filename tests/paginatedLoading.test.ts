@@ -57,8 +57,10 @@ function createSupabaseQueryMock(
       },
       upsert: (row: any) => {
         rec.upsertRows.push(row);
-        return Promise.resolve({ error: response.error ?? null });
+        return builder;
       },
+      delete: () => builder,
+      maybeSingle: () => Promise.resolve(response),
       then: (resolve: (val: any) => any) => resolve(response)
     };
 
@@ -260,9 +262,23 @@ describe('Scoped & Paginated Supabase Loading', () => {
     expect(res.data).toHaveLength(3);
   });
 
-  it('saveDataPoint persists project_id alongside indicator_id', async () => {
+  it('saveDataPoint persists project_id alongside indicator_id and verifies returned row', async () => {
     const recorders: QueryRecorder[] = [];
-    const mockFrom = createSupabaseQueryMock({ data: null, error: null }, recorders);
+    const mockFrom = createSupabaseQueryMock(
+      {
+        data: {
+          id: 'dp_new',
+          indicator_id: 'ind_1',
+          project_id: 'proj_oak_1',
+          actual_value: 45,
+          collection_date: '2026-07-10',
+          verification_status: 'verified',
+          tags: {}
+        },
+        error: null
+      },
+      recorders
+    );
     vi.spyOn(supabase!, 'from').mockImplementation(mockFrom as any);
 
     const res = await mealApiClient.saveDataPoint({
@@ -281,6 +297,95 @@ describe('Scoped & Paginated Supabase Loading', () => {
       project_id: 'proj_oak_1',
       actual_value: 45
     });
+    expect(res.data?.projectId).toBe('proj_oak_1');
+  });
+
+  it('saveDataPoint preserves text indicator values without leaking internal _textValue tag and fails if unconfirmed', async () => {
+    const recorders: QueryRecorder[] = [];
+    const mockFrom = createSupabaseQueryMock(
+      {
+        data: {
+          id: 'dp_text',
+          indicator_id: 'ind_text',
+          project_id: 'proj_oak_1',
+          actual_value: 0,
+          collection_date: '2026-07-11',
+          verification_status: 'verified',
+          tags: { District: 'Gulu', _textValue: 'Fully Achieved' }
+        },
+        error: null
+      },
+      recorders
+    );
+    vi.spyOn(supabase!, 'from').mockImplementation(mockFrom as any);
+
+    const res = await mealApiClient.saveDataPoint({
+      id: 'dp_text',
+      indicatorId: 'ind_text',
+      projectId: 'proj_oak_1',
+      actualValue: 'Fully Achieved',
+      collectionDate: '2026-07-11',
+      tags: { District: 'Gulu' }
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.data?.actualValue).toBe('Fully Achieved');
+    expect(res.data?.tags).toEqual({ District: 'Gulu' });
+
+    // If RLS prevents read-back (savedRow === null), saveDataPoint reports failure explicitly
+    vi.spyOn(supabase!, 'from').mockImplementation(
+      createSupabaseQueryMock({ data: null, error: null }) as any
+    );
+    const blockedRes = await mealApiClient.saveDataPoint({
+      id: 'dp_blocked',
+      indicatorId: 'ind_1',
+      projectId: 'proj_oak_1',
+      actualValue: 12,
+      collectionDate: '2026-07-11'
+    });
+    expect(blockedRes.success).toBe(false);
+    expect(blockedRes.error).toContain('RLS');
+  });
+
+  it('getEvaluations supports portfolio projectIds scoping and deleteEvaluation deletes by id', async () => {
+    const recorders: QueryRecorder[] = [];
+    const mockFrom = createSupabaseQueryMock(
+      {
+        data: [
+          {
+            id: 'eval_1',
+            project_id: 'proj_1',
+            title: 'Midterm Study',
+            type: 'midterm',
+            status: 'in_progress',
+            lead_evaluator: 'Makerere Consultancy',
+            criteria: ['Relevance', 'Effectiveness'],
+            recommendations: ['Scale training'],
+            start_date: '2026-03-01',
+            end_date: '2026-06-01'
+          }
+        ],
+        error: null
+      },
+      recorders
+    );
+    vi.spyOn(supabase!, 'from').mockImplementation(mockFrom as any);
+
+    const emptyPortfolio = await mealApiClient.getEvaluations(undefined, []);
+    expect(emptyPortfolio.success).toBe(true);
+    expect(emptyPortfolio.data).toEqual([]);
+    expect(recorders).toHaveLength(0);
+
+    const res = await mealApiClient.getEvaluations(undefined, ['proj_1', 'proj_2']);
+    expect(res.success).toBe(true);
+    expect(recorders[0].table).toBe('evaluations');
+    expect(recorders[0].inCalls).toContainEqual(['project_id', ['proj_1', 'proj_2']]);
+    expect(res.data?.[0].title).toBe('Midterm Study');
+
+    const delRes = await mealApiClient.deleteEvaluation('eval_1');
+    expect(delRes.success).toBe(true);
+    expect(recorders[1].table).toBe('evaluations');
+    expect(recorders[1].eqCalls).toContainEqual(['id', 'eval_1']);
   });
 
   it('getFormSubmissionsPage paginates and filters by project_id and status', async () => {

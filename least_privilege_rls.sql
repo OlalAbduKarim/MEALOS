@@ -21,7 +21,7 @@ SECURITY DEFINER
 SET search_path = public
 STABLE
 AS $$
-  SELECT organisation_id FROM public.user_profiles WHERE id = auth.uid()::text LIMIT 1;
+  SELECT organisation_id FROM public.user_profiles WHERE id::text = auth.uid()::text LIMIT 1;
 $$;
 
 CREATE OR REPLACE FUNCTION public.current_user_role()
@@ -31,7 +31,7 @@ SECURITY DEFINER
 SET search_path = public
 STABLE
 AS $$
-  SELECT role FROM public.user_profiles WHERE id = auth.uid()::text LIMIT 1;
+  SELECT role FROM public.user_profiles WHERE id::text = auth.uid()::text LIMIT 1;
 $$;
 
 -- Helper to check if a project belongs to user's active organisation
@@ -162,19 +162,19 @@ CREATE POLICY "user_profiles_select" ON public.user_profiles
 CREATE POLICY "user_profiles_insert" ON public.user_profiles
     FOR INSERT TO authenticated
     WITH CHECK (
-        id = auth.uid()::text OR
+        id::text = auth.uid()::text OR
         (public.current_user_role() IN ('org_admin', 'platform_admin') AND organisation_id = public.current_user_org_id())
     );
 
 CREATE POLICY "user_profiles_update" ON public.user_profiles
     FOR UPDATE TO authenticated
     USING (
-        id = auth.uid()::text OR
+        id::text = auth.uid()::text OR
         (public.current_user_role() IN ('org_admin', 'platform_admin') AND organisation_id = public.current_user_org_id())
     )
     WITH CHECK (
         -- Standard users cannot elevate own role or change organisation
-        (id = auth.uid()::text AND role = (SELECT role FROM public.user_profiles WHERE id = auth.uid()::text) AND organisation_id = public.current_user_org_id()) OR
+        (id::text = auth.uid()::text AND role = (SELECT role FROM public.user_profiles WHERE id::text = auth.uid()::text) AND organisation_id = public.current_user_org_id()) OR
         (public.current_user_role() IN ('org_admin', 'platform_admin') AND organisation_id = public.current_user_org_id())
     );
 
@@ -212,6 +212,13 @@ CREATE POLICY "projects_delete" ON public.projects
         public.current_user_role() IN ('platform_admin', 'org_admin')
     );
 
+-- Backfill any legacy data_points rows where project_id was NULL from parent indicator
+UPDATE public.data_points dp
+SET project_id = i.project_id
+FROM public.indicators i
+WHERE dp.indicator_id = i.id
+  AND dp.project_id IS NULL;
+
 -- 4. INDICATORS
 CREATE POLICY "indicators_select" ON public.indicators
     FOR SELECT TO authenticated
@@ -221,51 +228,90 @@ CREATE POLICY "indicators_insert" ON public.indicators
     FOR INSERT TO authenticated
     WITH CHECK (
         public.project_belongs_to_user_org(project_id) AND
-        public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
+        public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_manager', 'meal_officer', 'project_manager')
     );
 
 CREATE POLICY "indicators_update" ON public.indicators
     FOR UPDATE TO authenticated
     USING (
         public.project_belongs_to_user_org(project_id) AND
-        public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
+        public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_manager', 'meal_officer', 'project_manager')
     )
     WITH CHECK (
         public.project_belongs_to_user_org(project_id) AND
-        public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
+        public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_manager', 'meal_officer', 'project_manager')
     );
 
 CREATE POLICY "indicators_delete" ON public.indicators
     FOR DELETE TO authenticated
     USING (
         public.project_belongs_to_user_org(project_id) AND
-        public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer')
+        public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_manager', 'meal_officer')
     );
 
 -- 5. DATA POINTS
 CREATE POLICY "datapoints_select" ON public.data_points
     FOR SELECT TO authenticated
-    USING (public.project_belongs_to_user_org(project_id));
+    USING (
+        public.project_belongs_to_user_org(project_id) OR
+        EXISTS (
+            SELECT 1 FROM public.indicators i
+            WHERE i.id = indicator_id
+              AND public.project_belongs_to_user_org(i.project_id)
+        )
+    );
 
 CREATE POLICY "datapoints_insert" ON public.data_points
     FOR INSERT TO authenticated
     WITH CHECK (
-        public.project_belongs_to_user_org(project_id) AND
-        public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager', 'reviewer')
+        (
+            public.project_belongs_to_user_org(project_id) OR
+            EXISTS (
+                SELECT 1 FROM public.indicators i
+                WHERE i.id = indicator_id
+                  AND public.project_belongs_to_user_org(i.project_id)
+            )
+        ) AND
+        public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_manager', 'meal_officer', 'project_manager', 'reviewer', 'enumerator', 'analyst')
     );
 
 CREATE POLICY "datapoints_update" ON public.data_points
     FOR UPDATE TO authenticated
     USING (
-        public.project_belongs_to_user_org(project_id) AND
-        public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'reviewer')
+        (
+            public.project_belongs_to_user_org(project_id) OR
+            EXISTS (
+                SELECT 1 FROM public.indicators i
+                WHERE i.id = indicator_id
+                  AND public.project_belongs_to_user_org(i.project_id)
+            )
+        ) AND
+        public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_manager', 'meal_officer', 'project_manager', 'reviewer')
+    )
+    WITH CHECK (
+        (
+            public.project_belongs_to_user_org(project_id) OR
+            EXISTS (
+                SELECT 1 FROM public.indicators i
+                WHERE i.id = indicator_id
+                  AND public.project_belongs_to_user_org(i.project_id)
+            )
+        ) AND
+        public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_manager', 'meal_officer', 'project_manager', 'reviewer')
     );
 
 CREATE POLICY "datapoints_delete" ON public.data_points
     FOR DELETE TO authenticated
     USING (
-        public.project_belongs_to_user_org(project_id) AND
-        public.current_user_role() IN ('platform_admin', 'org_admin')
+        (
+            public.project_belongs_to_user_org(project_id) OR
+            EXISTS (
+                SELECT 1 FROM public.indicators i
+                WHERE i.id = indicator_id
+                  AND public.project_belongs_to_user_org(i.project_id)
+            )
+        ) AND
+        public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_manager')
     );
 
 -- 6. PROGRAMMATIC FRAMEWORKS (ToC, LogFrame, Results Chain)
@@ -339,11 +385,11 @@ CREATE POLICY "submissions_update" ON public.form_submissions
         public.project_belongs_to_user_org(project_id) AND
         (
             -- Case 1: Submitter updating draft/submitted observation
-            (enumerator_id = auth.uid()::text AND status IN ('draft', 'submitted')) OR
+            (enumerator_id::text = auth.uid()::text AND status IN ('draft', 'submitted')) OR
             -- Case 2: Authorised reviewer approving/returning (CANNOT approve own submission)
             (
                 public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'reviewer') AND
-                (status != 'approved' OR enumerator_id != auth.uid()::text)
+                (status != 'approved' OR enumerator_id::text != auth.uid()::text)
             )
         )
     );
@@ -392,8 +438,8 @@ CREATE POLICY "risks_write" ON public.risk_items FOR ALL TO authenticated
 CREATE POLICY "evaluations_select" ON public.evaluations FOR SELECT TO authenticated
     USING (public.project_belongs_to_user_org(project_id));
 CREATE POLICY "evaluations_write" ON public.evaluations FOR ALL TO authenticated
-    USING (public.project_belongs_to_user_org(project_id) AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager'))
-    WITH CHECK (public.project_belongs_to_user_org(project_id) AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager'));
+    USING (public.project_belongs_to_user_org(project_id) AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_manager', 'meal_officer', 'project_manager'))
+    WITH CHECK (public.project_belongs_to_user_org(project_id) AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_manager', 'meal_officer', 'project_manager'));
 
 -- 12. SUCCESS STORIES & LESSONS LEARNED
 CREATE POLICY "stories_select" ON public.success_stories FOR SELECT TO authenticated

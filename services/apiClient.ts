@@ -481,18 +481,24 @@ class MealApiClient {
 
   // ==================== DATA POINTS ====================
   private mapDataPointRow(d: any): DataPoint {
+    const rawTags = d.tags && typeof d.tags === 'object' ? { ...d.tags } : {};
+    const textActual = rawTags._textValue;
+    if ('_textValue' in rawTags) {
+      delete rawTags._textValue;
+    }
+
     return {
       id: d.id,
       indicatorId: d.indicator_id,
       projectId: d.project_id || undefined,
-      actualValue: d.actual_value,
+      actualValue: textActual !== undefined ? textActual : d.actual_value,
       collectionDate: d.collection_date,
       notes: d.notes,
       numerator: d.numerator,
       denominator: d.denominator,
       verificationStatus: d.verification_status,
       verifiedBy: d.verified_by,
-      tags: d.tags || {},
+      tags: rawTags,
       disaggregatedValues: d.disaggregated_values || {}
     };
   }
@@ -536,6 +542,7 @@ class MealApiClient {
           .from('data_points')
           .select('*', { count: 'exact' })
           .order('collection_date', { ascending: false })
+          .order('created_at', { ascending: false })
           .range(from, to);
 
         if (params.indicatorId) {
@@ -594,6 +601,7 @@ class MealApiClient {
           .select('*')
           .in('indicator_id', chunk)
           .order('collection_date', { ascending: false })
+          .order('created_at', { ascending: false })
           .range(0, limitPerBatch - 1);
 
         if (error) {
@@ -615,26 +623,69 @@ class MealApiClient {
       return { success: false, error: 'Supabase client is not configured.' };
     }
     try {
+      let resolvedProjectId = dataPoint.projectId || null;
+      if (!resolvedProjectId && dataPoint.indicatorId) {
+        try {
+          const { data: indRow } = await supabase
+            .from('indicators')
+            .select('project_id')
+            .eq('id', dataPoint.indicatorId)
+            .maybeSingle();
+          if (indRow?.project_id) {
+            resolvedProjectId = indRow.project_id;
+          }
+        } catch {
+          // ignore lookup failure and allow explicit upsert error if RLS requires project_id
+        }
+      }
+
+      const rawStr = String(dataPoint.actualValue ?? '').trim();
+      const cleanedNum = rawStr === '' ? NaN : Number(rawStr.replace(/,/g, ''));
+      const isTextValue = typeof dataPoint.actualValue === 'string' && rawStr !== '' && isNaN(cleanedNum);
+
+      const safeTags: Record<string, any> = { ...(dataPoint.tags || {}) };
+      if (isTextValue) {
+        safeTags._textValue = dataPoint.actualValue;
+      }
+
+      const safeDate =
+        dataPoint.collectionDate && /^\d{4}-\d{2}-\d{2}/.test(dataPoint.collectionDate)
+          ? dataPoint.collectionDate.slice(0, 10)
+          : new Date().toISOString().split('T')[0];
+
       const row = {
         id: dataPoint.id,
         indicator_id: dataPoint.indicatorId,
-        project_id: dataPoint.projectId || null,
-        actual_value: Number(dataPoint.actualValue) || 0,
-        collection_date: dataPoint.collectionDate,
+        project_id: resolvedProjectId,
+        actual_value: isTextValue ? 0 : (isNaN(cleanedNum) ? 0 : cleanedNum),
+        collection_date: safeDate,
         notes: dataPoint.notes || null,
         numerator: dataPoint.numerator !== undefined ? Number(dataPoint.numerator) : null,
         denominator: dataPoint.denominator !== undefined ? Number(dataPoint.denominator) : null,
         verification_status: dataPoint.verificationStatus || 'verified',
         verified_by: dataPoint.verifiedBy || null,
-        tags: dataPoint.tags || {},
+        tags: safeTags,
         disaggregated_values: dataPoint.disaggregatedValues || {}
       };
-      const { error } = await supabase.from('data_points').upsert(row);
+
+      const { data: savedRow, error } = await supabase
+        .from('data_points')
+        .upsert(row)
+        .select('*')
+        .maybeSingle();
+
       if (error) {
         console.error('[ApiClient] Supabase save data point error:', error.message);
         return { success: false, error: error.message };
       }
-      return { success: true, data: dataPoint, source: 'supabase' };
+
+      if (!savedRow) {
+        const msg = 'Data point could not be verified in Supabase after saving. Please check database RLS policies.';
+        console.error('[ApiClient]', msg);
+        return { success: false, error: msg };
+      }
+
+      return { success: true, data: this.mapDataPointRow(savedRow), source: 'supabase' };
     } catch (e: any) {
       console.error('[ApiClient] Supabase save data point exception:', e);
       return { success: false, error: e.message || 'Failed to save data point.' };
@@ -1220,13 +1271,20 @@ class MealApiClient {
   }
 
   // ==================== EVALUATIONS ====================
-  async getEvaluations(projectId?: string): Promise<ApiResponse<Evaluation[]>> {
+  async getEvaluations(projectId?: string, projectIds?: string[]): Promise<ApiResponse<Evaluation[]>> {
+    if (!projectId && projectIds && projectIds.length === 0) {
+      return { success: true, data: [], source: 'supabase' };
+    }
     if (!supabase) {
       return { success: false, error: 'Supabase client is not configured.' };
     }
     try {
       let q = supabase.from('evaluations').select('*').order('start_date', { ascending: false });
-      if (projectId) q = q.eq('project_id', projectId);
+      if (projectId) {
+        q = q.eq('project_id', projectId);
+      } else if (projectIds && projectIds.length > 0) {
+        q = q.in('project_id', projectIds);
+      }
       const { data, error } = await q;
       if (error) {
         console.warn('[ApiClient] Supabase evaluations query error:', error.message);
@@ -1239,14 +1297,15 @@ class MealApiClient {
         type: d.type || 'midterm',
         status: d.status || 'planned',
         leadEvaluator: d.lead_evaluator || '',
-        budget: d.budget ? Number(d.budget) : undefined,
+        budget: d.budget !== null && d.budget !== undefined ? Number(d.budget) : undefined,
         criteria: Array.isArray(d.criteria) ? d.criteria : ['Relevance', 'Effectiveness'],
         startDate: d.start_date || '',
         endDate: d.end_date || '',
         keyFindings: d.key_findings || '',
         recommendations: Array.isArray(d.recommendations)
           ? d.recommendations
-          : (d.recommendations ? [d.recommendations] : [])
+          : (d.recommendations ? [d.recommendations] : []),
+        reportUrl: d.report_url || undefined
       }));
       return { success: true, data: mapped, source: 'supabase' };
     } catch (e: any) {
@@ -1267,12 +1326,13 @@ class MealApiClient {
         type: evaluation.type,
         status: evaluation.status || 'planned',
         lead_evaluator: evaluation.leadEvaluator || 'MEAL Unit',
-        budget: evaluation.budget !== undefined ? Number(evaluation.budget) : null,
+        budget: evaluation.budget !== undefined && !isNaN(Number(evaluation.budget)) ? Number(evaluation.budget) : null,
         criteria: evaluation.criteria || [],
         key_findings: evaluation.keyFindings || null,
         recommendations: evaluation.recommendations || [],
         start_date: evaluation.startDate || null,
-        end_date: evaluation.endDate || null
+        end_date: evaluation.endDate || null,
+        report_url: evaluation.reportUrl || null
       };
       const { error } = await supabase.from('evaluations').upsert(row);
       if (error) {
@@ -1283,6 +1343,23 @@ class MealApiClient {
     } catch (e: any) {
       console.warn('[ApiClient] Supabase save evaluation error:', e);
       return { success: false, error: e.message || 'Failed to save evaluation.' };
+    }
+  }
+
+  async deleteEvaluation(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
+    if (!supabase) {
+      return { success: false, error: 'Supabase client is not configured.' };
+    }
+    try {
+      const { error } = await supabase.from('evaluations').delete().eq('id', id);
+      if (error) {
+        console.error('[ApiClient] Supabase delete evaluation error:', error.message);
+        return { success: false, error: error.message };
+      }
+      return { success: true, data: { deleted: true }, source: 'supabase' };
+    } catch (e: any) {
+      console.warn('[ApiClient] Supabase delete evaluation error:', e);
+      return { success: false, error: e.message || 'Failed to delete evaluation.' };
     }
   }
 
