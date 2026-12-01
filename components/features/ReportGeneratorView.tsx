@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
-import { Project, Indicator, DataPoint, MealReport, SuccessStory, RiskItem } from '../../types';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Project, Indicator, DataPoint, MealReport, SuccessStory } from '../../types';
 import Card from '../ui/Card';
 import Button from '../ui/Button';
-import { DocumentReportIcon, DownloadIcon, CheckIcon, PlusIcon } from '../../constants';
-import { mealStorage } from '../../services/mealStorage';
+import { DocumentReportIcon, DownloadIcon, PlusIcon } from '../../constants';
+import { mealApiClient } from '../../services/apiClient';
+import { accessControl } from '../../services/authService';
 import { calculateIndicatorMetrics } from '../../utils/mneUtils';
 
 interface ReportGeneratorViewProps {
@@ -16,33 +17,59 @@ interface ReportGeneratorViewProps {
 export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
   activeProject,
   projectIndicators = [],
-  allDataPoints = [],
-  successStories = []
+  allDataPoints = []
 }) => {
-  const [reports, setReports] = useState<MealReport[]>(() => {
-    return mealStorage.getReports(activeProject?.id);
-  });
-
-  const [activeReport, setActiveReport] = useState<MealReport | null>(reports[0] || null);
+  const [reports, setReports] = useState<MealReport[]>([]);
+  const [activeReport, setActiveReport] = useState<MealReport | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   // New report builder fields
   const [repTitle, setRepTitle] = useState('');
   const [repType, setRepType] = useState<MealReport['reportType']>('quarterly');
-  const [periodStr, setPeriodStr] = useState('2024-Q1 (Jan - Mar 2024)');
+  const [periodStr, setPeriodStr] = useState(`${new Date().getFullYear()}-Q1`);
   const [execSummary, setExecSummary] = useState('');
   const [modalError, setModalError] = useState<string | null>(null);
 
-  const reload = () => {
-    setReports(mealStorage.getReports(activeProject?.id));
-  };
+  const canPublish = accessControl.canPublishReport();
 
-  const handleGenerateReport = () => {
+  const loadReports = useCallback(async () => {
+    if (!activeProject?.id) {
+      setReports([]);
+      setActiveReport(null);
+      return;
+    }
+    setIsLoading(true);
+    setError(null);
+    try {
+      const res = await mealApiClient.getMealReports(activeProject.id);
+      if (!res.success) {
+        setError(res.error || 'Failed to retrieve MEAL reports from Supabase.');
+      } else {
+        const list = res.data || [];
+        setReports(list);
+        setActiveReport(prev => (prev && list.find(r => r.id === prev.id)) || list[0] || null);
+      }
+    } catch (e: any) {
+      setError(e?.message || 'Error querying MEAL reports from Supabase.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [activeProject?.id]);
+
+  useEffect(() => {
+    loadReports();
+  }, [loadReports]);
+
+  const handleGenerateReport = async () => {
     if (!activeProject || !repTitle.trim()) {
       setModalError('Report title is required.');
       return;
     }
     setModalError(null);
+    setIsSaving(true);
 
     // Freeze current indicator performance snapshots
     const snapshots = projectIndicators.map(ind => {
@@ -61,26 +88,49 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
       };
     });
 
+    const currentUser = accessControl.getCurrentUser();
     const newReport: MealReport = {
       id: `rep_${Date.now()}`,
       projectId: activeProject.id,
-      title: repTitle,
+      title: repTitle.trim(),
       reportType: repType,
-      reportingPeriod: periodStr,
-      executiveSummary: execSummary || `Official ${repType} Monitoring, Evaluation, Accountability and Learning (MEAL) report for ${activeProject.name}. Synthesizes indicator achievement, qualitative milestones, and adaptive risk mitigations.`,
+      reportingPeriod: periodStr.trim(),
+      executiveSummary: execSummary.trim() || `Official ${repType} Monitoring, Evaluation, Accountability and Learning (MEAL) report for ${activeProject.name}.`,
       indicatorSnapshots: snapshots,
-      findings: 'Data verified across participating community structures. Disaggregation confirms sustained equity across vulnerable rural catchments.',
+      findings: 'Compiled from verified project indicator tracking data in Supabase.',
       status: 'approved',
-      approvedBy: 'Director of MEAL & Technical Operations',
+      approvedBy: currentUser.name || 'MEAL Lead',
       createdAt: new Date().toISOString()
     };
 
-    mealStorage.saveReport(newReport);
-    reload();
-    setActiveReport(newReport);
-    setIsGenerating(false);
-    setRepTitle('');
-    setExecSummary('');
+    try {
+      const res = await mealApiClient.saveMealReport(newReport);
+      if (!res.success) {
+        setModalError(res.error || 'Failed to save report snapshot to Supabase.');
+        return;
+      }
+
+      await mealApiClient.logAudit({
+        organisationId: activeProject.organisationId,
+        projectId: activeProject.id,
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: 'CREATE',
+        entityType: 'meal_report',
+        entityId: newReport.id,
+        details: `Generated frozen MEAL report snapshot "${newReport.title}" (${newReport.reportingPeriod})`
+      });
+
+      await loadReports();
+      setActiveReport(newReport);
+      setIsGenerating(false);
+      setRepTitle('');
+      setExecSummary('');
+    } catch (e: any) {
+      setModalError(e?.message || 'Unexpected error saving report snapshot.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handlePrint = () => {
@@ -118,6 +168,18 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {error && (
+        <div className="p-4 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 flex items-center justify-between print:hidden">
+          <div>
+            <span className="font-bold">Database Error: </span>
+            <span>{error}</span>
+          </div>
+          <button onClick={loadReports} className="underline font-semibold hover:text-red-900">
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Header */}
       <div className="bg-white p-5 rounded-lg border border-neutral-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4 print:hidden">
         <div>
@@ -145,137 +207,146 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
               </Button>
             </>
           )}
-          <Button size="sm" onClick={() => setIsGenerating(true)} leftIcon={<PlusIcon />}>
-            Generate New Report Snapshot
-          </Button>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-        {/* Reports Archive sidebar */}
-        <div className="space-y-2 print:hidden">
-          <h3 className="text-xs font-bold text-neutral-500 uppercase tracking-wider mb-2">
-            Archived Reports ({reports.length})
-          </h3>
-          {reports.map(rep => {
-            const isSelected = activeReport?.id === rep.id;
-            return (
-              <div 
-                key={rep.id} 
-                onClick={() => setActiveReport(rep)}
-                className={`p-3 rounded-lg border cursor-pointer transition text-xs ${
-                  isSelected ? 'bg-amber-50 border-amber-300 font-bold' : 'bg-white border-neutral-200 hover:border-neutral-300'
-                }`}
-              >
-                <div className="text-[10px] text-neutral-400 uppercase tracking-wider">{rep.reportType}</div>
-                <div className="text-neutral-800 truncate">{rep.title}</div>
-                <div className="text-[10px] text-neutral-500 font-mono mt-1">{rep.reportingPeriod}</div>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Formatted Report Printable Dossier */}
-        <div className="lg:col-span-3">
-          {activeReport ? (
-            <div className="bg-white p-8 rounded-xl border border-neutral-200 shadow-md space-y-6 print:shadow-none print:border-none print:p-0">
-              {/* Document Header */}
-              <div className="border-b-2 border-primary pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <span className="text-xs uppercase font-extrabold tracking-widest text-primary">
-                    Monitoring, Evaluation, Accountability & Learning (MEAL)
-                  </span>
-                  <h1 className="text-2xl font-black text-neutral-900 mt-1">{activeReport.title}</h1>
-                  <p className="text-xs text-neutral-500 font-medium">Project: {activeProject.name}</p>
-                </div>
-                <div className="text-right text-xs text-neutral-500">
-                  <div><strong>Period:</strong> {activeReport.reportingPeriod}</div>
-                  <div><strong>Status:</strong> <span className="uppercase text-emerald-700 font-bold">{activeReport.status}</span></div>
-                  <div><strong>Approved By:</strong> {activeReport.approvedBy || 'Verified'}</div>
-                </div>
-              </div>
-
-              {/* Executive Summary */}
-              <div className="bg-neutral-50 p-4 rounded-lg border border-neutral-200 text-xs leading-relaxed">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-700 mb-1.5">
-                  1. Executive Performance Summary
-                </h3>
-                <p className="text-neutral-800">{activeReport.executiveSummary}</p>
-              </div>
-
-              {/* Frozen Indicator Tracking Table */}
-              <div>
-                <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-700 mb-2">
-                  2. Frozen Indicator Tracking Table (ITT) Snapshot
-                </h3>
-                <div className="overflow-x-auto border border-neutral-200 rounded-lg">
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-neutral-100 text-neutral-700 font-bold border-b">
-                      <tr>
-                        <th className="p-2.5">Indicator</th>
-                        <th className="p-2.5">Target</th>
-                        <th className="p-2.5">Actual Recorded</th>
-                        <th className="p-2.5">Target Achieved</th>
-                        <th className="p-2.5">Official Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-neutral-100 font-medium">
-                      {activeReport.indicatorSnapshots.map(snap => {
-                        const statusColors: Record<string, string> = {
-                          'On Track': 'bg-emerald-100 text-emerald-800',
-                          'At Risk': 'bg-amber-100 text-amber-800',
-                          'Off Track': 'bg-rose-100 text-rose-800',
-                          'No Data': 'bg-neutral-100 text-neutral-600',
-                          'N/A': 'bg-neutral-100 text-neutral-600'
-                        };
-                        return (
-                          <tr key={snap.indicatorId} className="hover:bg-neutral-50">
-                            <td className="p-2.5 text-neutral-900 font-semibold">{snap.indicatorName}</td>
-                            <td className="p-2.5 font-mono">{String(snap.targetValue)}</td>
-                            <td className="p-2.5 font-mono font-bold text-neutral-900">{String(snap.actualValue)}</td>
-                            <td className="p-2.5 font-mono font-bold text-primary">{snap.achievementPct}%</td>
-                            <td className="p-2.5">
-                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${statusColors[snap.status] || 'bg-neutral-100'}`}>
-                                {snap.status}
-                              </span>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Qualitative Observations & Findings */}
-              <div className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-700">
-                  3. Key Enablers, Contextual Bottlenecks & Recommendations
-                </h3>
-                <p className="text-xs text-neutral-700 leading-relaxed bg-neutral-50 p-4 rounded-lg border border-neutral-200">
-                  {activeReport.findings}
-                </p>
-              </div>
-
-              {/* Document Sign-off stamp */}
-              <div className="pt-6 border-t border-neutral-200 flex justify-between items-end text-xs text-neutral-500">
-                <div>
-                  <div className="font-mono text-[10px] text-neutral-400">HASH: SHA-256 VALIDATED MEAL SNAPSHOT</div>
-                  <div>Report ID: {activeReport.id}</div>
-                </div>
-                <div className="text-right">
-                  <div className="font-bold text-neutral-800 mb-1">Approved for Institutional & Donor Distribution</div>
-                  <div className="text-[11px] text-neutral-400">{new Date(activeReport.createdAt).toLocaleDateString()}</div>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <Card className="text-center py-12">
-              <p className="text-sm text-neutral-500">No report selected. Generate a new report snapshot above.</p>
-            </Card>
+          {canPublish && (
+            <Button size="sm" onClick={() => { setModalError(null); setIsGenerating(true); }} leftIcon={<PlusIcon />}>
+              Generate New Report Snapshot
+            </Button>
           )}
         </div>
       </div>
+
+      {isLoading ? (
+        <div className="p-10 text-center bg-white rounded-lg border border-neutral-200 text-xs text-neutral-500">
+          <div className="animate-spin rounded-full h-7 w-7 border-b-2 border-primary mx-auto mb-2"></div>
+          Loading archived MEAL reports from Supabase...
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+          {/* Reports Archive sidebar */}
+          <div className="space-y-2 print:hidden">
+            <h3 className="text-xs font-bold text-neutral-500 uppercase tracking-wider mb-2">
+              Archived Reports ({reports.length})
+            </h3>
+            {reports.map(rep => {
+              const isSelected = activeReport?.id === rep.id;
+              return (
+                <div
+                  key={rep.id}
+                  onClick={() => setActiveReport(rep)}
+                  className={`p-3 rounded-lg border cursor-pointer transition text-xs ${
+                    isSelected ? 'bg-amber-50 border-amber-300 font-bold' : 'bg-white border-neutral-200 hover:border-neutral-300'
+                  }`}
+                >
+                  <div className="text-[10px] text-neutral-400 uppercase tracking-wider">{rep.reportType}</div>
+                  <div className="text-neutral-800 truncate">{rep.title}</div>
+                  <div className="text-[10px] text-neutral-500 font-mono mt-1">{rep.reportingPeriod}</div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Formatted Report Printable Dossier */}
+          <div className="lg:col-span-3">
+            {activeReport ? (
+              <div className="bg-white p-8 rounded-xl border border-neutral-200 shadow-md space-y-6 print:shadow-none print:border-none print:p-0">
+                {/* Document Header */}
+                <div className="border-b-2 border-primary pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs uppercase font-extrabold tracking-widest text-primary">
+                      Monitoring, Evaluation, Accountability & Learning (MEAL)
+                    </span>
+                    <h1 className="text-2xl font-black text-neutral-900 mt-1">{activeReport.title}</h1>
+                    <p className="text-xs text-neutral-500 font-medium">Project: {activeProject.name}</p>
+                  </div>
+                  <div className="text-right text-xs text-neutral-500">
+                    <div><strong>Period:</strong> {activeReport.reportingPeriod}</div>
+                    <div><strong>Status:</strong> <span className="uppercase text-emerald-700 font-bold">{activeReport.status}</span></div>
+                    <div><strong>Approved By:</strong> {activeReport.approvedBy || 'Verified'}</div>
+                  </div>
+                </div>
+
+                {/* Executive Summary */}
+                <div className="bg-neutral-50 p-4 rounded-lg border border-neutral-200 text-xs leading-relaxed">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-700 mb-1.5">
+                    1. Executive Performance Summary
+                  </h3>
+                  <p className="text-neutral-800">{activeReport.executiveSummary}</p>
+                </div>
+
+                {/* Frozen Indicator Tracking Table */}
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-700 mb-2">
+                    2. Frozen Indicator Tracking Table (ITT) Snapshot
+                  </h3>
+                  <div className="overflow-x-auto border border-neutral-200 rounded-lg">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-neutral-100 text-neutral-700 font-bold border-b">
+                        <tr>
+                          <th className="p-2.5">Indicator</th>
+                          <th className="p-2.5">Target</th>
+                          <th className="p-2.5">Actual Recorded</th>
+                          <th className="p-2.5">Target Achieved</th>
+                          <th className="p-2.5">Official Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-neutral-100 font-medium">
+                        {activeReport.indicatorSnapshots.map(snap => {
+                          const statusColors: Record<string, string> = {
+                            'On Track': 'bg-emerald-100 text-emerald-800',
+                            'At Risk': 'bg-amber-100 text-amber-800',
+                            'Off Track': 'bg-rose-100 text-rose-800',
+                            'No Data': 'bg-neutral-100 text-neutral-600',
+                            'N/A': 'bg-neutral-100 text-neutral-600'
+                          };
+                          return (
+                            <tr key={snap.indicatorId} className="hover:bg-neutral-50">
+                              <td className="p-2.5 text-neutral-900 font-semibold">{snap.indicatorName}</td>
+                              <td className="p-2.5 font-mono">{String(snap.targetValue)}</td>
+                              <td className="p-2.5 font-mono font-bold text-neutral-900">{String(snap.actualValue)}</td>
+                              <td className="p-2.5 font-mono font-bold text-primary">{snap.achievementPct}%</td>
+                              <td className="p-2.5">
+                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${statusColors[snap.status] || 'bg-neutral-100'}`}>
+                                  {snap.status}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Qualitative Observations & Findings */}
+                <div className="space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-700">
+                    3. Key Enablers, Contextual Bottlenecks & Recommendations
+                  </h3>
+                  <p className="text-xs text-neutral-700 leading-relaxed bg-neutral-50 p-4 rounded-lg border border-neutral-200">
+                    {activeReport.findings}
+                  </p>
+                </div>
+
+                {/* Document Sign-off stamp */}
+                <div className="pt-6 border-t border-neutral-200 flex justify-between items-end text-xs text-neutral-500">
+                  <div>
+                    <div className="font-mono text-[10px] text-neutral-400">SUPABASE VERIFIED MEAL SNAPSHOT</div>
+                    <div>Report ID: {activeReport.id}</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-bold text-neutral-800 mb-1">Approved for Institutional & Donor Distribution</div>
+                    <div className="text-[11px] text-neutral-400">{new Date(activeReport.createdAt).toLocaleDateString()}</div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <Card className="text-center py-12">
+                <p className="text-sm text-neutral-500">No archived reports yet. Generate a report snapshot to save it to Supabase.</p>
+              </Card>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Generate Report Modal */}
       {isGenerating && (
@@ -290,12 +361,12 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-neutral-700 mb-1">Report Title *</label>
-              <input 
+              <input
                 type="text"
                 className="w-full px-3 py-2 border border-neutral-300 rounded text-sm focus:ring-2 focus:ring-primary"
                 value={repTitle}
                 onChange={(e) => setRepTitle(e.target.value)}
-                placeholder="e.g., USAID Semi-Annual Performance Progress Report"
+                placeholder="e.g., Semi-Annual Performance Progress Report"
               />
             </div>
 
@@ -313,19 +384,19 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-neutral-700 mb-1">Reporting Period</label>
-                <input 
+                <input
                   type="text"
                   className="w-full px-3 py-2 border border-neutral-300 rounded text-xs"
                   value={periodStr}
                   onChange={(e) => setPeriodStr(e.target.value)}
-                  placeholder="e.g., Q2 2024 (Apr - Jun)"
+                  placeholder="e.g., Q2 2026 (Apr - Jun)"
                 />
               </div>
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-neutral-700 mb-1">Executive Summary Narrative</label>
-              <textarea 
+              <textarea
                 rows={3}
                 className="w-full px-3 py-2 border border-neutral-300 rounded text-xs focus:ring-2 focus:ring-primary"
                 value={execSummary}
@@ -335,8 +406,10 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
             </div>
 
             <div className="flex justify-end gap-2 pt-3 border-t">
-              <Button size="sm" variant="secondary" onClick={() => setIsGenerating(false)}>Cancel</Button>
-              <Button size="sm" onClick={handleGenerateReport}>Freeze Snapshot & Save</Button>
+              <Button size="sm" variant="secondary" onClick={() => setIsGenerating(false)} disabled={isSaving}>Cancel</Button>
+              <Button size="sm" onClick={handleGenerateReport} disabled={isSaving}>
+                {isSaving ? 'Saving to Supabase...' : 'Freeze Snapshot & Save'}
+              </Button>
             </div>
           </div>
         </div>

@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Project, AccountabilityComplaint } from '../../types';
 import Card from '../ui/Card';
 import Button from '../ui/Button';
 import { PlusIcon, ShieldCheckIcon, ChatAlt2Icon } from '../../constants';
-import { mealStorage } from '../../services/mealStorage';
+import { mealApiClient } from '../../services/apiClient';
 import { accessControl } from '../../services/authService';
 
 interface AccountabilityViewProps {
@@ -11,14 +11,16 @@ interface AccountabilityViewProps {
 }
 
 export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activeProject }) => {
-  const [complaints, setComplaints] = useState<AccountabilityComplaint[]>(() => {
-    return mealStorage.getComplaints(activeProject?.id);
-  });
+  const [complaints, setComplaints] = useState<AccountabilityComplaint[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [isLogging, setIsLogging] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [selectedComplaint, setSelectedComplaint] = useState<AccountabilityComplaint | null>(null);
   const [resolutionText, setResolutionText] = useState('');
+  const [caseError, setCaseError] = useState<string | null>(null);
 
   // New Complaint Form State
   const [cat, setCat] = useState<AccountabilityComplaint['category']>('Service Delivery');
@@ -29,16 +31,41 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
   const [isSafeguarding, setIsSafeguarding] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
-  const reload = () => {
-    setComplaints(mealStorage.getComplaints(activeProject?.id));
-  };
+  const canManageCases = !accessControl.isReadOnly() && accessControl.getCurrentRole() !== 'enumerator';
+  const canLogFeedback = !accessControl.isReadOnly();
 
-  const handleSaveComplaint = () => {
+  const loadComplaints = useCallback(async () => {
+    if (!activeProject?.id) {
+      setComplaints([]);
+      return;
+    }
+    setIsLoading(true);
+    setError(null);
+    try {
+      const res = await mealApiClient.getSafeguardingComplaints(activeProject.id);
+      if (!res.success) {
+        setError(res.error || 'Failed to load complaints from Supabase.');
+      } else {
+        setComplaints(res.data || []);
+      }
+    } catch (e: any) {
+      setError(e?.message || 'Error querying complaints from Supabase.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [activeProject?.id]);
+
+  useEffect(() => {
+    loadComplaints();
+  }, [loadComplaints]);
+
+  const handleSaveComplaint = async () => {
     if (!activeProject || !desc.trim()) {
       setModalError('Description of complaint or feedback is required.');
       return;
     }
     setModalError(null);
+    setIsSaving(true);
 
     const refNum = `COMP-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
     const newComplaint: AccountabilityComplaint = {
@@ -48,32 +75,82 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
       category: cat,
       channel,
       isAnonymous: isAnon,
-      complainantName: isAnon ? undefined : complainantName,
-      description: desc,
+      complainantName: isAnon ? undefined : complainantName.trim() || undefined,
+      description: desc.trim(),
       isSafeguardingSensitive: isSafeguarding,
       status: 'received',
       assignedTo: isSafeguarding ? 'Lead Safeguarding Officer' : 'Field MEAL Officer',
       dateReceived: new Date().toISOString().split('T')[0]
     };
 
-    mealStorage.saveComplaint(newComplaint);
-    reload();
-    setIsLogging(false);
-    setDesc('');
-    setComplainantName('');
+    try {
+      const res = await mealApiClient.saveSafeguardingComplaint(newComplaint);
+      if (!res.success) {
+        setModalError(res.error || 'Failed to save feedback record to Supabase.');
+        return;
+      }
+
+      const currentUser = accessControl.getCurrentUser();
+      await mealApiClient.logAudit({
+        organisationId: activeProject.organisationId,
+        projectId: activeProject.id,
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: 'CREATE',
+        entityType: 'safeguarding_complaint',
+        entityId: newComplaint.id,
+        details: `Logged complaint ${newComplaint.referenceCode} (${newComplaint.category})`
+      });
+
+      await loadComplaints();
+      setIsLogging(false);
+      setDesc('');
+      setComplainantName('');
+    } catch (e: any) {
+      setModalError(e?.message || 'Unexpected error saving complaint.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleUpdateStatus = (comp: AccountabilityComplaint, newStatus: AccountabilityComplaint['status']) => {
+  const handleUpdateStatus = async (comp: AccountabilityComplaint, newStatus: AccountabilityComplaint['status']) => {
+    if (!activeProject) return;
+    setCaseError(null);
+    setIsSaving(true);
     const updated: AccountabilityComplaint = {
       ...comp,
       status: newStatus,
-      resolutionSummary: resolutionText || comp.resolutionSummary,
+      resolutionSummary: resolutionText.trim() || comp.resolutionSummary,
       resolvedAt: newStatus === 'resolved' || newStatus === 'closed' ? new Date().toISOString() : undefined
     };
-    mealStorage.saveComplaint(updated);
-    reload();
-    setSelectedComplaint(null);
-    setResolutionText('');
+
+    try {
+      const res = await mealApiClient.saveSafeguardingComplaint(updated);
+      if (!res.success) {
+        setCaseError(res.error || 'Failed to update case status in Supabase.');
+        return;
+      }
+
+      const currentUser = accessControl.getCurrentUser();
+      await mealApiClient.logAudit({
+        organisationId: activeProject.organisationId,
+        projectId: activeProject.id,
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: 'UPDATE',
+        entityType: 'safeguarding_complaint',
+        entityId: updated.id,
+        details: `Updated case ${updated.referenceCode} status to ${newStatus}`
+      });
+
+      await loadComplaints();
+      setSelectedComplaint(null);
+      setResolutionText('');
+    } catch (e: any) {
+      setCaseError(e?.message || 'Failed to update case status.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const hiddenSafeguardingCount = complaints.filter(
@@ -98,6 +175,18 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
 
   return (
     <div className="space-y-6">
+      {error && (
+        <div className="p-4 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 flex items-center justify-between">
+          <div>
+            <span className="font-bold">Database Error: </span>
+            <span>{error}</span>
+          </div>
+          <button onClick={loadComplaints} className="underline font-semibold hover:text-red-900">
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Header */}
       <div className="bg-white p-5 rounded-lg border border-neutral-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -114,9 +203,11 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
           </div>
         </div>
 
-        <Button onClick={() => setIsLogging(true)} leftIcon={<PlusIcon />}>
-          Log Feedback / Complaint
-        </Button>
+        {canLogFeedback && (
+          <Button onClick={() => { setModalError(null); setIsLogging(true); }} leftIcon={<PlusIcon />}>
+            Log Feedback / Complaint
+          </Button>
+        )}
       </div>
 
       {/* Safeguarding notice banner */}
@@ -129,7 +220,6 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
 
       {hiddenSafeguardingCount > 0 && (
         <div className="bg-rose-50 border border-rose-200 p-3 rounded-lg text-xs text-rose-800 flex items-center gap-2">
-          <span className="font-bold text-sm">🔒</span>
           <span>
             <strong>Confidential Protection Notice:</strong> {hiddenSafeguardingCount} sensitive safeguarding record(s) are active in this project and withheld under confidentiality rules for your current role ({accessControl.getCurrentRole()}). Access is restricted strictly to authorized Safeguarding Leads and Platform Administrators.
           </span>
@@ -152,59 +242,72 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
       </div>
 
       {/* Complaints List */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {filtered.map(comp => {
-          const isSafeguard = comp.isSafeguardingSensitive;
-          const statusBg: Record<string, string> = {
-            received: 'bg-blue-100 text-blue-800',
-            under_investigation: 'bg-amber-100 text-amber-800',
-            resolved: 'bg-emerald-100 text-emerald-800',
-            closed: 'bg-neutral-100 text-neutral-700'
-          };
+      {isLoading ? (
+        <div className="p-10 text-center bg-white rounded-lg border border-neutral-200 text-xs text-neutral-500">
+          <div className="animate-spin rounded-full h-7 w-7 border-b-2 border-primary mx-auto mb-2"></div>
+          Loading accountability records from Supabase...
+        </div>
+      ) : filtered.length === 0 ? (
+        <Card className="text-center py-10">
+          <p className="text-sm text-neutral-500">No feedback or complaint cases recorded for this filter yet.</p>
+        </Card>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {filtered.map(comp => {
+            const isSafeguard = comp.isSafeguardingSensitive;
+            const statusBg: Record<string, string> = {
+              received: 'bg-blue-100 text-blue-800',
+              under_investigation: 'bg-amber-100 text-amber-800',
+              resolved: 'bg-emerald-100 text-emerald-800',
+              closed: 'bg-neutral-100 text-neutral-700'
+            };
 
-          return (
-            <Card key={comp.id} className="flex flex-col justify-between hover:shadow-md transition">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="font-mono text-xs font-bold text-neutral-800 bg-neutral-100 px-2 py-0.5 rounded">
-                    {comp.referenceCode}
-                  </span>
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${statusBg[comp.status] || 'bg-neutral-100'}`}>
-                    {comp.status.replace('_', ' ')}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="text-xs font-bold text-primary">{comp.category}</span>
-                  <span className="text-[10px] text-neutral-400">via {comp.channel}</span>
-                  {isSafeguard && (
-                    <span className="px-1.5 py-0.2 bg-red-100 text-red-800 text-[10px] font-black rounded uppercase">
-                      Safeguarding
+            return (
+              <Card key={comp.id} className="flex flex-col justify-between hover:shadow-md transition">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="font-mono text-xs font-bold text-neutral-800 bg-neutral-100 px-2 py-0.5 rounded">
+                      {comp.referenceCode}
                     </span>
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${statusBg[comp.status] || 'bg-neutral-100'}`}>
+                      {comp.status.replace('_', ' ')}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 mb-2">
+                    <span className="text-xs font-bold text-primary">{comp.category}</span>
+                    <span className="text-[10px] text-neutral-400">via {comp.channel}</span>
+                    {isSafeguard && (
+                      <span className="px-1.5 py-0.2 bg-red-100 text-red-800 text-[10px] font-black rounded uppercase">
+                        Safeguarding
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-neutral-700 line-clamp-3 mb-3 leading-relaxed">
+                    {comp.description}
+                  </p>
+
+                  {comp.resolutionSummary && (
+                    <div className="p-2.5 bg-emerald-50 rounded border border-emerald-200 text-xs text-emerald-900 mb-3">
+                      <strong>Resolution:</strong> {comp.resolutionSummary}
+                    </div>
                   )}
                 </div>
 
-                <p className="text-xs text-neutral-700 line-clamp-3 mb-3 leading-relaxed">
-                  {comp.description}
-                </p>
-
-                {comp.resolutionSummary && (
-                  <div className="p-2.5 bg-emerald-50 rounded border border-emerald-200 text-xs text-emerald-900 mb-3">
-                    <strong>Resolution:</strong> {comp.resolutionSummary}
-                  </div>
-                )}
-              </div>
-
-              <div className="pt-3 border-t border-neutral-100 flex items-center justify-between text-xs text-neutral-500">
-                <span>Received: {comp.dateReceived}</span>
-                <Button size="sm" variant="secondary" onClick={() => setSelectedComplaint(comp)}>
-                  Manage Case
-                </Button>
-              </div>
-            </Card>
-          );
-        })}
-      </div>
+                <div className="pt-3 border-t border-neutral-100 flex items-center justify-between text-xs text-neutral-500">
+                  <span>Received: {comp.dateReceived}</span>
+                  {canManageCases && (
+                    <Button size="sm" variant="secondary" onClick={() => { setCaseError(null); setResolutionText(comp.resolutionSummary || ''); setSelectedComplaint(comp); }}>
+                      Manage Case
+                    </Button>
+                  )}
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
 
       {/* Case Management Modal */}
       {selectedComplaint && (
@@ -218,6 +321,12 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
               <button onClick={() => setSelectedComplaint(null)} className="text-neutral-400 hover:text-neutral-700 font-bold">✕</button>
             </div>
 
+            {caseError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
+                {caseError}
+              </div>
+            )}
+
             <div className="bg-neutral-50 p-3 rounded text-xs space-y-1.5 border border-neutral-200">
               <p><strong>Category:</strong> {selectedComplaint.category}</p>
               <p><strong>Channel:</strong> {selectedComplaint.channel}</p>
@@ -230,7 +339,7 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
               <label className="block text-xs font-semibold text-neutral-700 mb-1">
                 Resolution Action Summary / Remediation Notes:
               </label>
-              <textarea 
+              <textarea
                 rows={3}
                 className="w-full px-3 py-2 border border-neutral-300 rounded text-xs focus:ring-2 focus:ring-primary"
                 value={resolutionText}
@@ -240,11 +349,11 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
             </div>
 
             <div className="flex items-center justify-between pt-3 border-t">
-              <Button size="sm" variant="secondary" onClick={() => handleUpdateStatus(selectedComplaint, 'under_investigation')}>
+              <Button size="sm" variant="secondary" onClick={() => handleUpdateStatus(selectedComplaint, 'under_investigation')} disabled={isSaving}>
                 Set Under Investigation
               </Button>
-              <Button size="sm" onClick={() => handleUpdateStatus(selectedComplaint, 'resolved')}>
-                Mark Case Resolved
+              <Button size="sm" onClick={() => handleUpdateStatus(selectedComplaint, 'resolved')} disabled={isSaving}>
+                {isSaving ? 'Saving...' : 'Mark Case Resolved'}
               </Button>
             </div>
           </div>
@@ -292,9 +401,9 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
               </label>
 
               {!isAnon && (
-                <input 
-                  type="text" 
-                  className="w-full px-3 py-1.5 border border-neutral-300 rounded text-xs" 
+                <input
+                  type="text"
+                  className="w-full px-3 py-1.5 border border-neutral-300 rounded text-xs"
                   placeholder="Complainant Name or Contact"
                   value={complainantName}
                   onChange={(e) => setComplainantName(e.target.value)}
@@ -309,8 +418,8 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
 
             <div>
               <label className="block text-xs font-semibold text-neutral-700 mb-1">Detailed Description of Incident / Feedback *</label>
-              <textarea 
-                rows={3} 
+              <textarea
+                rows={3}
                 className="w-full px-3 py-2 border border-neutral-300 rounded text-xs focus:ring-2 focus:ring-primary"
                 value={desc}
                 onChange={(e) => setDesc(e.target.value)}
@@ -319,8 +428,10 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
             </div>
 
             <div className="flex justify-end gap-2 pt-3 border-t">
-              <Button size="sm" variant="secondary" onClick={() => setIsLogging(false)}>Cancel</Button>
-              <Button size="sm" onClick={handleSaveComplaint}>Log Record</Button>
+              <Button size="sm" variant="secondary" onClick={() => setIsLogging(false)} disabled={isSaving}>Cancel</Button>
+              <Button size="sm" onClick={handleSaveComplaint} disabled={isSaving}>
+                {isSaving ? 'Saving to Supabase...' : 'Log Record'}
+              </Button>
             </div>
           </div>
         </div>

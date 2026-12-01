@@ -2,8 +2,9 @@ import React, { useState, useMemo } from 'react';
 import { Project, Indicator, DataPoint, DataQualityIssue } from '../../types';
 import Card from '../ui/Card';
 import Button from '../ui/Button';
-import { ShieldCheckIcon, CheckIcon, EditIcon } from '../../constants';
-import { mealStorage } from '../../services/mealStorage';
+import { ShieldCheckIcon } from '../../constants';
+import { mealApiClient } from '../../services/apiClient';
+import { accessControl } from '../../services/authService';
 
 interface DataCleaningToolsViewProps {
   activeProject: Project | null;
@@ -23,6 +24,7 @@ export const DataCleaningToolsView: React.FC<DataCleaningToolsViewProps> = ({
   const [correctionJustification, setCorrectionJustification] = useState<string>('');
   const [dismissedIssueIds, setDismissedIssueIds] = useState<string[]>([]);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
 
   // Filter project-specific data points
   const projectPoints = useMemo(() => {
@@ -154,41 +156,57 @@ export const DataCleaningToolsView: React.FC<DataCleaningToolsViewProps> = ({
   }, [projectPoints.length, qualityIssues.length]);
 
   const handleResolveIssue = async (issue: DataQualityIssue, action: 'correct' | 'dismiss') => {
+    const currentUser = accessControl.getCurrentUser();
+    const orgId = activeProject?.organisationId || currentUser.organisationId || '';
+
     if (action === 'correct') {
       if (!correctedVal.trim() || !correctionJustification.trim()) {
         setModalError('Please provide the corrected value and an audit justification.');
         return;
       }
       setModalError(null);
+      setIsSaving(true);
 
-      const dp = projectPoints.find(p => p.id === issue.recordId);
-      if (dp && onUpdateDataPoint) {
-        const num = parseFloat(correctedVal);
-        const finalVal = !isNaN(num) ? num : correctedVal;
-        await onUpdateDataPoint({
-          ...dp,
-          actualValue: finalVal,
-          notes: `${dp.notes || ''} [DQA Cleaned: was ${dp.actualValue}, Reason: ${correctionJustification}]`.trim()
+      try {
+        const dp = projectPoints.find(p => p.id === issue.recordId);
+        if (dp && onUpdateDataPoint) {
+          const num = parseFloat(correctedVal);
+          const finalVal = !isNaN(num) ? num : correctedVal;
+          await onUpdateDataPoint({
+            ...dp,
+            actualValue: finalVal,
+            notes: `${dp.notes || ''} [DQA Cleaned: was ${dp.actualValue}, Reason: ${correctionJustification}]`.trim()
+          });
+        }
+
+        await mealApiClient.logAudit({
+          organisationId: orgId,
+          projectId: activeProject?.id,
+          actorName: currentUser.name,
+          actorRole: currentUser.role,
+          action: 'DQA Observation Cleaned',
+          entityType: 'DataPoint',
+          entityId: issue.recordId,
+          details: `Corrected from "${issue.value}" to "${correctedVal}". Justification: ${correctionJustification}`
         });
+      } catch (e: any) {
+        setModalError(e.message || 'Failed to save corrected observation to Supabase.');
+        setIsSaving(false);
+        return;
+      } finally {
+        setIsSaving(false);
       }
-
-      mealStorage.logAudit(
-        mealStorage.getActiveOrganisationId(),
-        activeProject?.id,
-        'DQA Observation Cleaned',
-        'DataPoint',
-        issue.recordId,
-        `Corrected from "${issue.value}" to "${correctedVal}". Justification: ${correctionJustification}`
-      );
     } else {
-      mealStorage.logAudit(
-        mealStorage.getActiveOrganisationId(),
-        activeProject?.id,
-        'DQA Issue Dismissed',
-        'DataQualityIssue',
-        issue.id,
-        `Dismissed warning as acceptable field outlier: "${issue.message}"`
-      );
+      await mealApiClient.logAudit({
+        organisationId: orgId,
+        projectId: activeProject?.id,
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: 'DQA Issue Dismissed',
+        entityType: 'DataQualityIssue',
+        entityId: issue.id,
+        details: `Dismissed warning as acceptable field outlier: "${issue.message}"`
+      });
     }
 
     setDismissedIssueIds(prev => [...prev, issue.id]);
@@ -411,14 +429,16 @@ export const DataCleaningToolsView: React.FC<DataCleaningToolsViewProps> = ({
                 variant="secondary" 
                 size="sm"
                 onClick={() => handleResolveIssue(selectedIssue, 'dismiss')}
+                disabled={isSaving}
               >
                 Accept as Valid Outlier
               </Button>
               <Button 
                 size="sm"
                 onClick={() => handleResolveIssue(selectedIssue, 'correct')}
+                disabled={isSaving}
               >
-                Apply Correction & Log Audit
+                {isSaving ? 'Saving...' : 'Apply Correction & Log Audit'}
               </Button>
             </div>
           </div>

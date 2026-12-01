@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mealApiClient } from '../services/apiClient';
 import { mealStorage } from '../services/mealStorage';
 import { accessControl } from '../services/authService';
+import { supabase } from '../services/supabaseClient';
 
 // Polyfill in-memory storage for node testing environment
 const createMockStorage = () => {
@@ -240,6 +241,163 @@ describe('Frontend Bug Fixes and Enhancements Test Suite', () => {
         activeProjectIds: []
       });
       expect(accessControl.canMutateProject()).toBe(true);
+    });
+
+    it('clears persisted session, role, and organisation keys on logout', () => {
+      accessControl.loginAs({
+        id: 'officer_2',
+        name: 'Sarah Officer',
+        email: 'sarah@example.org',
+        role: 'meal_officer',
+        organisationId: 'org_real_123',
+        activeProjectIds: []
+      });
+
+      expect(localStorage.getItem('meal_active_session')).not.toBeNull();
+      expect(localStorage.getItem('meal_current_role')).toBe('meal_officer');
+      expect(localStorage.getItem('meal_current_org_id')).toBe('org_real_123');
+
+      accessControl.logout();
+
+      expect(localStorage.getItem('meal_active_session')).toBeNull();
+      expect(localStorage.getItem('meal_current_role')).toBeNull();
+      expect(localStorage.getItem('meal_current_org_id')).toBeNull();
+      expect(accessControl.isAuthenticated()).toBe(false);
+    });
+
+    it('notifies auth subscribers with resolution state and prevents self-elevation on signUp', async () => {
+      let receivedResolvedFlag: boolean | undefined;
+      const unsub = accessControl.onAuthChange((_session, isResolved) => {
+        receivedResolvedFlag = isResolved;
+      });
+      expect(typeof receivedResolvedFlag).toBe('boolean');
+      unsub();
+
+      if (supabase) {
+        const signUpSpy = vi.spyOn(supabase.auth, 'signUp').mockResolvedValue({
+          data: { user: null, session: null },
+          error: null
+        } as any);
+
+        await accessControl.signUp('test@example.org', 'Password123!', 'Test User', 'platform_admin', 'Test Org');
+
+        expect(signUpSpy).toHaveBeenCalledTimes(1);
+        const callArgs = signUpSpy.mock.calls[0]?.[0] as any;
+        expect(callArgs?.options?.data?.role).toBe('meal_officer');
+
+        signUpSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('6. Supabase-Only Schema Alignment & Zero Local Fallback', () => {
+    it('maps success_stories and lessons_learned strictly to supabase_schema.sql columns and surfaces errors', async () => {
+      if (!supabase) return;
+
+      const upsertSpy = vi.fn().mockResolvedValue({ error: null });
+      const fromSpy = vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+        if (table === 'success_stories' || table === 'lessons_learned') {
+          return {
+            upsert: upsertSpy,
+            select: () => ({
+              order: () => ({
+                eq: async () => ({
+                  data: table === 'success_stories'
+                    ? [{ id: 'st_1', project_id: 'proj_1', title: 'Clean Water', narrative: 'Solar pump installed', date_added: '2026-03-01' }]
+                    : [{ id: 'ls_1', project_id: 'proj_1', title: 'Early Outreach', description: 'Village chiefs engaged early', category: 'Positive', date_documented: '2026-03-02' }],
+                  error: null
+                })
+              })
+            })
+          } as any;
+        }
+        return {} as any;
+      });
+
+      const storiesRes = await mealApiClient.getSuccessStories('proj_1');
+      expect(storiesRes.success).toBe(true);
+      expect(storiesRes.data?.[0]).toEqual({
+        id: 'st_1',
+        projectId: 'proj_1',
+        title: 'Clean Water',
+        narrative: 'Solar pump installed',
+        dateAdded: '2026-03-01'
+      });
+
+      const saveStoryRes = await mealApiClient.saveSuccessStory({
+        id: 'st_2',
+        projectId: 'proj_1',
+        title: 'Clinic Reopened',
+        narrative: 'Full maternity wing active',
+        dateAdded: '2026-03-10'
+      });
+      expect(saveStoryRes.success).toBe(true);
+      expect(upsertSpy).toHaveBeenCalledWith({
+        id: 'st_2',
+        project_id: 'proj_1',
+        title: 'Clinic Reopened',
+        narrative: 'Full maternity wing active',
+        date_added: '2026-03-10'
+      });
+
+      const lessonsRes = await mealApiClient.getLessonsLearned('proj_1');
+      expect(lessonsRes.success).toBe(true);
+      expect(lessonsRes.data?.[0]).toEqual({
+        id: 'ls_1',
+        projectId: 'proj_1',
+        title: 'Early Outreach',
+        description: 'Village chiefs engaged early',
+        category: 'Positive',
+        dateDocumented: '2026-03-02'
+      });
+
+      const saveLessonRes = await mealApiClient.saveLessonLearned({
+        id: 'ls_2',
+        projectId: 'proj_1',
+        title: 'Cold Chain Backup',
+        description: 'Add secondary battery bank',
+        category: 'Recommendation',
+        dateDocumented: '2026-03-11'
+      });
+      expect(saveLessonRes.success).toBe(true);
+      expect(upsertSpy).toHaveBeenCalledWith({
+        id: 'ls_2',
+        project_id: 'proj_1',
+        title: 'Cold Chain Backup',
+        description: 'Add secondary battery bank',
+        category: 'Recommendation',
+        date_documented: '2026-03-11'
+      });
+
+      fromSpy.mockRestore();
+    });
+
+    it('returns { success: false, error } without local fallback when Supabase write fails', async () => {
+      if (!supabase) return;
+
+      const fromSpy = vi.spyOn(supabase, 'from').mockImplementation(() => ({
+        upsert: async () => ({ error: { message: 'RLS policy violation' } })
+      }) as any);
+
+      const res = await mealApiClient.saveRiskItem({
+        id: 'risk_fail',
+        projectId: 'proj_1',
+        title: 'Supply Delay',
+        category: 'Operational',
+        likelihood: 4,
+        impact: 4,
+        rating: 16,
+        mitigation: 'Pre-position stock',
+        owner: 'Logistics',
+        status: 'active',
+        reviewDate: '2026-04-01'
+      });
+
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('RLS policy violation');
+      expect(res.source).toBeUndefined();
+
+      fromSpy.mockRestore();
     });
   });
 

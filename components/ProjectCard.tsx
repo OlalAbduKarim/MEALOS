@@ -4,6 +4,7 @@ import { Project } from '../types';
 import Card from './ui/Card';
 import Button from './ui/Button';
 import { EditIcon, DeleteIcon, BriefcaseIcon } from '../constants';
+import { accessControl } from '../services/authService';
 
 interface ProjectCardProps {
   project: Project;
@@ -13,6 +14,7 @@ interface ProjectCardProps {
 }
 
 const ProjectCard: React.FC<ProjectCardProps> = ({ project, onSelectProject, onEditProject, onDeleteProject }) => {
+  const canManageProjects = accessControl.canMutateProject(project);
   
   const stopPropagation = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -70,28 +72,30 @@ const ProjectCard: React.FC<ProjectCardProps> = ({ project, onSelectProject, onE
         >
             Open Project
         </Button>
-        <div className="flex space-x-2 w-full sm:w-auto">
-            <Button 
-                variant="ghost" 
-                size="sm" 
-                onClick={(e) => { stopPropagation(e); onEditProject(); }}
-                leftIcon={<EditIcon />}
-                className="flex-1 sm:flex-initial"
-                aria-label={`Edit project ${project.name}`}
-            >
-                Edit
-            </Button>
-            <Button 
-                variant="ghost" 
-                size="sm" 
-                onClick={(e) => { stopPropagation(e); onDeleteProject();}}
-                className="text-red-600 hover:bg-red-100 border-red-300 hover:border-red-500 flex-1 sm:flex-initial"
-                leftIcon={<DeleteIcon />}
-                aria-label={`Delete project ${project.name}`}
-            >
-                Delete
-            </Button>
-        </div>
+        {canManageProjects && (
+          <div className="flex space-x-2 w-full sm:w-auto">
+              <Button 
+                  variant="ghost" 
+                  size="sm" 
+                  onClick={(e) => { stopPropagation(e); onEditProject(); }}
+                  leftIcon={<EditIcon />}
+                  className="flex-1 sm:flex-initial"
+                  aria-label={`Edit project ${project.name}`}
+              >
+                  Edit
+              </Button>
+              <Button 
+                  variant="ghost" 
+                  size="sm" 
+                  onClick={(e) => { stopPropagation(e); onDeleteProject();}}
+                  className="text-red-600 hover:bg-red-100 border-red-300 hover:border-red-500 flex-1 sm:flex-initial"
+                  leftIcon={<DeleteIcon />}
+                  aria-label={`Delete project ${project.name}`}
+              >
+                  Delete
+              </Button>
+          </div>
+        )}
       </div>
     </Card>
   );

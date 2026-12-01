@@ -9,7 +9,7 @@ interface FormTemplatesViewProps {
   activeProject: Project | null;
 }
 
-const MOCK_FORM_TEMPLATES = [
+const STANDARD_FORM_TEMPLATES = [
   { id: 'kap', name: 'KAP Survey Template', description: 'Knowledge, Attitudes, and Practices survey.' },
   { id: 'household', name: 'Household Interview Form', description: 'Standard household data collection.' },
   { id: 'checklist', name: 'Observation Checklist', description: 'For direct observation activities.' },
@@ -36,7 +36,7 @@ const FormTemplatesView: React.FC<FormTemplatesViewProps> = ({ activeProject }) 
         </div>
         
         <div className="space-y-4">
-            {MOCK_FORM_TEMPLATES.map(template => (
+            {STANDARD_FORM_TEMPLATES.map(template => (
                  <Card key={template.id} className="bg-white hover:shadow-md transition-shadow">
                     <div className="flex flex-col sm:flex-row justify-between items-start">
                         <div className="flex-grow">

@@ -5,6 +5,7 @@ import { FrameworkIcon } from '../../constants';
 import Card from '../ui/Card';
 import Button from '../ui/Button';
 import Textarea from '../ui/Textarea';
+import { useUnsavedChanges } from '../../hooks/useUnsavedChanges';
 
 interface LogFrameDesignerViewProps {
   activeProject: Project | null;
@@ -51,8 +52,12 @@ const LogFrameDesignerView: React.FC<LogFrameDesignerViewProps> = ({ activeProje
   };
   const [editableData, setEditableData] = useState(initialEditableState);
   const [internalLoading, setInternalLoading] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle');
+  const { setIsDirty } = useUnsavedChanges();
 
   useEffect(() => {
+    setIsDirty(false);
+    setSaveStatus('idle');
     if (frameworkData) {
       setEditableData({
         goal: frameworkData.goal || '',
@@ -73,28 +78,39 @@ const LogFrameDesignerView: React.FC<LogFrameDesignerViewProps> = ({ activeProje
         activityAssumptions: frameworkData.activityAssumptions || '',
       });
     } else if (activeProject) {
-        setEditableData(initialEditableState);
+      setEditableData(initialEditableState);
     }
-  }, [frameworkData, activeProject]);
+    return () => setIsDirty(false);
+  }, [frameworkData, activeProject, setIsDirty]);
 
   const handleChange = (field: keyof LogFrameFramework, value: string) => {
     setEditableData(prev => ({ ...prev, [field]: value } as Omit<LogFrameFramework, 'id' | 'projectId' | 'lastUpdated'>));
+    setIsDirty(true);
+    setSaveStatus('idle');
   };
 
   const handleSave = async () => {
-    if (!activeProject) return;
+    if (!activeProject || internalLoading) return;
     setInternalLoading(true);
-    const dataToSave: LogFrameFramework = {
-      ...(frameworkData || { projectId: activeProject.id, lastUpdated: '', id: undefined }), // Ensure id is handled for new/loaded templates
-      ...editableData,
-      projectId: activeProject.id,
-      lastUpdated: new Date().toISOString(),
-    };
-    if (frameworkData && frameworkData.id) { // If there was existing data, use its ID
+    setSaveStatus('saving');
+    try {
+      const dataToSave: LogFrameFramework = {
+        ...(frameworkData || { projectId: activeProject.id, lastUpdated: '', id: undefined }),
+        ...editableData,
+        projectId: activeProject.id,
+        lastUpdated: new Date().toISOString(),
+      };
+      if (frameworkData && frameworkData.id) {
         dataToSave.id = frameworkData.id;
+      }
+      await onSaveFramework(dataToSave);
+      setIsDirty(false);
+      setSaveStatus('saved');
+    } catch {
+      setSaveStatus('failed');
+    } finally {
+      setInternalLoading(false);
     }
-    await onSaveFramework(dataToSave);
-    setInternalLoading(false);
   };
 
   const isOverallLoading = appIsLoading || internalLoading;
@@ -124,9 +140,13 @@ const LogFrameDesignerView: React.FC<LogFrameDesignerViewProps> = ({ activeProje
             <FrameworkIcon className="w-7 h-7 mr-3 text-primary"/>
             Logical Framework Editor
           </h2>
-          <Button onClick={handleSave} disabled={isOverallLoading}>
-            {isOverallLoading ? 'Saving...' : 'Save LogFrame Data'}
-          </Button>
+          <div className="flex items-center gap-3">
+            {saveStatus === 'saved' && <span className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded">Saved</span>}
+            {saveStatus === 'failed' && <span className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-1 rounded">Save failed</span>}
+            <Button onClick={handleSave} disabled={isOverallLoading}>
+              {isOverallLoading ? 'Saving...' : 'Save LogFrame Data'}
+            </Button>
+          </div>
         </div>
         {activeProject && <p className="text-md text-neutral-600 mb-2">Project: <span className="font-semibold">{activeProject.name}</span></p>}
         {frameworkData?.lastUpdated && <p className="text-xs text-neutral-500 mb-4">Last Updated: {new Date(frameworkData.lastUpdated).toLocaleString()}</p>}

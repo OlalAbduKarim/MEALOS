@@ -1,5 +1,5 @@
 import { UserProfile, UserRole, Project, FormSubmission, AccountabilityComplaint, Organisation } from '../types';
-import { mealStorage, getSafeStorage } from './mealStorage';
+import { getSafeStorage } from './mealStorage';
 import { supabase } from './supabaseClient';
 
 export interface UserSession {
@@ -73,7 +73,8 @@ const GUEST_USER: UserProfile = {
 
 class AccessControlService {
   private currentSession: UserSession | null = null;
-  private authSubscribers: Array<(session: UserSession | null) => void> = [];
+  private isAuthResolved = false;
+  private authSubscribers: Array<(session: UserSession | null, isResolved?: boolean) => void> = [];
 
   constructor() {
     this.restoreSession();
@@ -81,7 +82,11 @@ class AccessControlService {
   }
 
   private async initSupabaseAuth() {
-    if (!supabase) return;
+    if (!supabase) {
+      this.isAuthResolved = true;
+      this.notifySubscribers();
+      return;
+    }
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.user) {
@@ -99,6 +104,9 @@ class AccessControlService {
       });
     } catch (e) {
       console.warn('[AuthService] Supabase session check notice:', e);
+    } finally {
+      this.isAuthResolved = true;
+      this.notifySubscribers();
     }
   }
 
@@ -113,7 +121,7 @@ class AccessControlService {
             email: data.email,
             name: data.name,
             role: data.role as UserRole,
-            organisationId: data.organisation_id,
+            organisationId: data.organisation_id || '',
             activeProjectIds: data.active_project_ids || []
           };
         }
@@ -202,6 +210,8 @@ class AccessControlService {
         storage.setItem('meal_current_org_id', session.user.organisationId);
       } else {
         storage.removeItem('meal_active_session');
+        storage.removeItem('meal_current_role');
+        storage.removeItem('meal_current_org_id');
       }
     } catch (e) {
       console.warn('Session persistence error:', e);
@@ -210,13 +220,13 @@ class AccessControlService {
 
   private notifySubscribers(): void {
     this.authSubscribers.forEach(cb => {
-      try { cb(this.currentSession); } catch (e) { console.error(e); }
+      try { cb(this.currentSession, this.isAuthResolved); } catch (e) { console.error(e); }
     });
   }
 
-  public onAuthChange(callback: (session: UserSession | null) => void): () => void {
+  public onAuthChange(callback: (session: UserSession | null, isResolved?: boolean) => void): () => void {
     this.authSubscribers.push(callback);
-    callback(this.currentSession);
+    callback(this.currentSession, this.isAuthResolved);
     return () => {
       this.authSubscribers = this.authSubscribers.filter(cb => cb !== callback);
     };
@@ -228,6 +238,8 @@ class AccessControlService {
       return { success: false, error: 'Database authentication client is unavailable.' };
     }
     try {
+      // Prevent self-elevation to privileged administrative roles on public registration
+      const safeRole: UserRole = (role === 'platform_admin' || role === 'org_admin') ? 'meal_officer' : role;
       const orgId = `org_${Math.random().toString(36).substring(2, 9)}`;
       const { data, error } = await supabase.auth.signUp({
         email,
@@ -235,7 +247,7 @@ class AccessControlService {
         options: {
           data: {
             name,
-            role,
+            role: safeRole,
             organisation_id: orgId,
             organisation_name: orgName || `${name}'s Organisation`
           }
@@ -260,7 +272,7 @@ class AccessControlService {
           id: data.user.id,
           email: data.user.email!,
           name,
-          role,
+          role: safeRole,
           organisation_id: orgId,
           active_project_ids: []
         });
@@ -337,29 +349,10 @@ class AccessControlService {
     this.persistSession(session);
     this.notifySubscribers();
 
-    mealStorage.logAudit(
-      userProfile.organisationId,
-      userProfile.activeProjectIds?.[0],
-      'User Authenticated',
-      'UserProfile',
-      userProfile.id,
-      `Signed in as ${userProfile.name} (${userProfile.role})`
-    );
-
     return session;
   }
 
   logout(): void {
-    if (this.currentSession) {
-      mealStorage.logAudit(
-        this.currentSession.user.organisationId,
-        undefined,
-        'User Signed Out',
-        'UserProfile',
-        this.currentSession.user.id,
-        `Session ended for ${this.currentSession.user.name}`
-      );
-    }
     this.currentSession = null;
     this.persistSession(null);
     this.notifySubscribers();

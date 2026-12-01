@@ -2,8 +2,9 @@ import React, { useState } from 'react';
 import { Project, Indicator, DataPoint } from '../../types';
 import Card from '../ui/Card';
 import Button from '../ui/Button';
-import { ArrowUpTrayIcon, DocumentDuplicateIcon, CheckIcon, ShieldCheckIcon } from '../../constants';
-import { mealStorage } from '../../services/mealStorage';
+import { ArrowUpTrayIcon, DocumentDuplicateIcon } from '../../constants';
+import { mealApiClient } from '../../services/apiClient';
+import { accessControl } from '../../services/authService';
 
 interface ImportDataViewProps {
   activeProject: Project | null;
@@ -133,28 +134,37 @@ export const ImportDataView: React.FC<ImportDataViewProps> = ({
       const notesVal = notesColumn ? row[notesColumn] : 'Imported via CSV Wizard';
 
       if (onAddDataPoint) {
-        await onAddDataPoint({
-          indicatorId: selectedIndicatorId,
-          actualValue: numVal,
-          collectionDate: dateVal,
-          notes: notesVal,
-          verificationStatus: 'verified',
-          verifiedBy: 'CSV Import Wizard',
-          tags: { source: 'batch_csv_import' }
-        });
+        try {
+          await onAddDataPoint({
+            indicatorId: selectedIndicatorId,
+            actualValue: numVal,
+            collectionDate: dateVal,
+            notes: notesVal,
+            verificationStatus: 'verified',
+            verifiedBy: 'CSV Import Wizard',
+            tags: { source: 'batch_csv_import' }
+          });
+          successCount++;
+        } catch (err: any) {
+          errorCount++;
+          errorDetails.push(`Row ${i + 1}: ${err?.message || 'Failed to save to Supabase'}`);
+        }
+      } else {
+        successCount++;
       }
-
-      successCount++;
     }
 
-    mealStorage.logAudit(
-      mealStorage.getActiveOrganisationId(),
-      activeProject?.id,
-      'Batch CSV Import',
-      'Indicator',
-      selectedIndicatorId,
-      `Imported ${successCount} data points into "${targetIndicator?.name || selectedIndicatorId}" (${errorCount} errors)`
-    );
+    const currentUser = accessControl.getCurrentUser();
+    await mealApiClient.logAudit({
+      organisationId: activeProject?.organisationId || currentUser.organisationId || '',
+      projectId: activeProject?.id,
+      actorName: currentUser.name,
+      actorRole: currentUser.role,
+      action: 'Batch CSV Import',
+      entityType: 'Indicator',
+      entityId: selectedIndicatorId,
+      details: `Imported ${successCount} data points into "${targetIndicator?.name || selectedIndicatorId}" (${errorCount} errors)`
+    });
 
     setImportResults({
       imported: successCount,

@@ -3,8 +3,8 @@ import { UserProfile, UserRole } from '../../types';
 import Card from '../ui/Card';
 import Button from '../ui/Button';
 import { UsersIcon, ShieldCheckIcon, PlusIcon } from '../../constants';
-import { mealStorage } from '../../services/mealStorage';
 import { mealApiClient } from '../../services/apiClient';
+import { accessControl } from '../../services/authService';
 
 interface UserManagementViewProps {
   currentRole: UserRole;
@@ -63,15 +63,24 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ currentR
   const [role, setRole] = useState<UserRole>('enumerator');
   const [validationError, setValidationError] = useState<string | null>(null);
 
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
   const loadUsers = async () => {
     setIsLoading(true);
+    setLoadError(null);
     try {
-      const res = await mealApiClient.getUserProfiles();
-      if (res.data) {
-        setUsers(res.data);
+      const currentUser = accessControl.getCurrentUser();
+      const orgFilter = currentRole === 'platform_admin' ? undefined : currentUser.organisationId || undefined;
+      const res = await mealApiClient.getUserProfiles(orgFilter);
+      if (!res.success) {
+        setLoadError(res.error || 'Failed to load user profiles from Supabase.');
+        setUsers([]);
+      } else {
+        setUsers(res.data || []);
       }
-    } catch (e) {
-      console.warn('Error loading user profiles:', e);
+    } catch (e: any) {
+      setLoadError(e.message || 'Failed to load user profiles from Supabase.');
     } finally {
       setIsLoading(false);
     }
@@ -79,7 +88,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ currentR
 
   useEffect(() => {
     loadUsers();
-  }, []);
+  }, [currentRole]);
 
   const handleAddUser = async () => {
     setValidationError(null);
@@ -87,21 +96,64 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ currentR
       setValidationError('User full name and institutional email are required.');
       return;
     }
+
+    const currentUser = accessControl.getCurrentUser();
+    if (!currentUser.organisationId) {
+      setValidationError('Your account does not belong to an active organisation yet.');
+      return;
+    }
+
     const newUser: UserProfile = {
       id: `u_${Date.now()}`,
       name: name.trim(),
       email: email.trim().toLowerCase(),
       role,
-      organisationId: mealStorage.getActiveOrganisationId() || 'org_default',
+      organisationId: currentUser.organisationId,
       activeProjectIds: []
     };
 
-    await mealApiClient.saveUserProfile(newUser);
-    setUsers(prev => [newUser, ...prev]);
-    setIsAdding(false);
-    setName('');
-    setEmail('');
+    setIsSaving(true);
+    try {
+      const res = await mealApiClient.saveUserProfile(newUser);
+      if (!res.success) {
+        setValidationError(res.error || 'Failed to save user profile to Supabase.');
+        return;
+      }
+
+      await mealApiClient.logAudit({
+        organisationId: currentUser.organisationId,
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: 'Team Member Invited',
+        entityType: 'UserProfile',
+        entityId: newUser.id,
+        details: `Provisioned profile for ${newUser.name} (${newUser.email}) as ${newUser.role}`
+      });
+
+      setUsers(prev => [newUser, ...prev]);
+      setIsAdding(false);
+      setName('');
+      setEmail('');
+    } catch (e: any) {
+      setValidationError(e.message || 'Failed to save user profile.');
+    } finally {
+      setIsSaving(false);
+    }
   };
+
+  const isAdmin = currentRole === 'platform_admin' || currentRole === 'org_admin';
+
+  if (!isAdmin) {
+    return (
+      <div className="p-8 bg-white rounded-lg border border-neutral-200 text-center space-y-2 max-w-lg mx-auto my-8">
+        <ShieldCheckIcon className="w-10 h-10 text-amber-500 mx-auto" />
+        <h3 className="text-base font-bold text-neutral-800">Administrator Access Required</h3>
+        <p className="text-xs text-neutral-600">
+          User and role management is restricted to Organisation Administrators and Platform Administrators. Your current role is <span className="font-semibold">{ROLE_PERMISSIONS[currentRole]?.label || currentRole}</span>.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -126,29 +178,29 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ currentR
         </Button>
       </div>
 
-      {/* Active Persona Tester Banner */}
+      {/* Verified Active Role Banner (Server-Derived) */}
       <div className="bg-neutral-900 text-white p-4 rounded-xl shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <span className="text-[10px] uppercase font-bold tracking-wider text-neutral-400">Institutional Role Matrix</span>
-          <h3 className="text-base font-bold text-white">Current Active Persona: <span className="text-emerald-400">{ROLE_PERMISSIONS[currentRole]?.label || currentRole}</span></h3>
+          <span className="text-[10px] uppercase font-bold tracking-wider text-neutral-400">Verified Institutional Profile Role</span>
+          <h3 className="text-base font-bold text-white">Active Role: <span className="text-emerald-400">{ROLE_PERMISSIONS[currentRole]?.label || currentRole}</span></h3>
           <p className="text-xs text-neutral-300 mt-0.5 max-w-xl">
             {ROLE_PERMISSIONS[currentRole]?.desc}
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          <label className="text-xs text-neutral-400 font-semibold">Active Role:</label>
-          <select 
-            className="bg-neutral-800 text-white border border-neutral-700 rounded px-3 py-1.5 text-xs font-semibold focus:ring-2 focus:ring-emerald-400"
-            value={currentRole}
-            onChange={(e) => onRoleChange(e.target.value as UserRole)}
-          >
-            {Object.entries(ROLE_PERMISSIONS).map(([rKey, rVal]) => (
-              <option key={rKey} value={rKey}>{rVal.label}</option>
-            ))}
-          </select>
+          <span className="px-3 py-1.5 rounded bg-neutral-800 border border-neutral-700 text-xs font-semibold text-emerald-300">
+            Enforced via Supabase RLS
+          </span>
         </div>
       </div>
+
+      {loadError && (
+        <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-xs flex items-center justify-between">
+          <span>{loadError}</span>
+          <Button size="sm" variant="secondary" onClick={loadUsers}>Retry</Button>
+        </div>
+      )}
 
       {/* Team Roster Table */}
       <div className="bg-white rounded-lg border border-neutral-200 shadow-sm overflow-hidden">
@@ -255,8 +307,10 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ currentR
             </div>
 
             <div className="flex justify-end gap-2 pt-3 border-t">
-              <Button size="sm" variant="secondary" onClick={() => setIsAdding(false)}>Cancel</Button>
-              <Button size="sm" onClick={handleAddUser}>Save Profile to Supabase</Button>
+              <Button size="sm" variant="secondary" onClick={() => setIsAdding(false)} disabled={isSaving}>Cancel</Button>
+              <Button size="sm" onClick={handleAddUser} disabled={isSaving}>
+                {isSaving ? 'Saving...' : 'Save Profile to Supabase'}
+              </Button>
             </div>
           </div>
         </div>

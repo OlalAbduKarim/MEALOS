@@ -1,11 +1,12 @@
 
-import React from 'react';
+import React, { useState } from 'react';
 import { Indicator, DataPoint, IndicatorDataType, IndicatorStatus, AggregationType } from '../types';
 import { EditIcon, DeleteIcon, PlusIcon, CheckCircleIcon, ExclamationCircleIcon, XCircleIcon } from '../constants';
 import Button from './ui/Button';
 import ProgressBar from './ui/ProgressBar';
 import Badge from './ui/Badge';
 import { getIndicatorStatus } from '../utils/mneUtils'; // Import the utility function
+import { accessControl } from '../services/authService';
 
 interface IndicatorCardProps {
   indicator: Indicator;
@@ -16,6 +17,9 @@ interface IndicatorCardProps {
 }
 
 const IndicatorCard: React.FC<IndicatorCardProps> = ({ indicator, dataPoints, onAddDataPoint, onEditIndicator, onDeleteIndicator }) => {
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const canMutateIndicator = accessControl.canMutateIndicator();
+  const canCollectData = !accessControl.isReadOnly();
   const latestDataPoint = dataPoints
     .filter(dp => dp.indicatorId === indicator.id)
     .sort((a, b) => new Date(b.collectionDate).getTime() - new Date(a.collectionDate).getTime())[0];
@@ -142,41 +146,64 @@ const IndicatorCard: React.FC<IndicatorCardProps> = ({ indicator, dataPoints, on
       </div> {/* End flex-grow */}
 
       <div className="flex flex-col sm:flex-row justify-between items-center space-y-2 sm:space-y-0 sm:space-x-2 mt-auto pt-4 border-t border-neutral-200">
-        <Button 
-          variant="primary" 
-          size="sm" 
-          onClick={() => onAddDataPoint(indicator)}
-          leftIcon={<PlusIcon className="w-4 h-4"/>}
-          className="w-full sm:w-auto"
-        >
-          Add Data
-        </Button>
-        <div className="flex space-x-2 w-full sm:w-auto">
+        {canCollectData ? (
           <Button 
-            variant="ghost" 
+            variant="primary" 
             size="sm" 
-            onClick={() => onEditIndicator(indicator)}
-            leftIcon={<EditIcon />}
-            className="flex-1 sm:flex-initial"
-            aria-label="Edit Indicator"
+            onClick={() => onAddDataPoint(indicator)}
+            leftIcon={<PlusIcon className="w-4 h-4"/>}
+            className="w-full sm:w-auto"
           >
-             Edit
+            Add Data
           </Button>
-          <Button 
-            variant="ghost" 
-            size="sm" 
-            onClick={() => {
-              if(window.confirm(`Are you sure you want to delete indicator "${indicator.name}"? This will also delete all its data points.`)) {
-                onDeleteIndicator(indicator.id)
-              }
-            }}
-            className="text-red-600 hover:bg-red-100 border-red-300 hover:border-red-500 flex-1 sm:flex-initial"
-            leftIcon={<DeleteIcon />}
-            aria-label="Delete Indicator"
-          >
-            Delete
-          </Button>
-        </div>
+        ) : (
+          <span className="text-xs text-neutral-400 italic">Read-only access</span>
+        )}
+        {canMutateIndicator && (
+          confirmingDelete ? (
+            <div className="flex items-center space-x-2 w-full sm:w-auto justify-end">
+              <span className="text-xs text-red-700 font-medium">Delete?</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setConfirmingDelete(false)}
+                className="text-neutral-600"
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => { setConfirmingDelete(false); onDeleteIndicator(indicator.id); }}
+                className="bg-red-600 hover:bg-red-700 text-white"
+              >
+                Confirm
+              </Button>
+            </div>
+          ) : (
+            <div className="flex space-x-2 w-full sm:w-auto">
+              <Button 
+                variant="ghost" 
+                size="sm" 
+                onClick={() => onEditIndicator(indicator)}
+                leftIcon={<EditIcon />}
+                className="flex-1 sm:flex-initial"
+                aria-label="Edit Indicator"
+              >
+                 Edit
+              </Button>
+              <Button 
+                variant="ghost" 
+                size="sm" 
+                onClick={() => setConfirmingDelete(true)}
+                className="text-red-600 hover:bg-red-100 border-red-300 hover:border-red-500 flex-1 sm:flex-initial"
+                leftIcon={<DeleteIcon />}
+                aria-label="Delete Indicator"
+              >
+                Delete
+              </Button>
+            </div>
+          )
+        )}
       </div>
     </div>
   );

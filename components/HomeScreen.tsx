@@ -6,6 +6,7 @@ import Button from './ui/Button';
 import Card from './ui/Card';
 import { PlusIcon, FrameworkIcon, BriefcaseIcon, LightBulbIcon, ShareIcon } from '../constants';
 import ProjectCard from './ProjectCard'; 
+import { accessControl } from '../services/authService';
 
 interface HomeScreenProps {
   projects: Project[];
@@ -56,6 +57,7 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
     onDeleteProject,
     onLoadFrameworkTemplate
 }) => {
+  const canManageProjects = accessControl.canMutateProject();
   return (
     <div className="p-4 sm:p-8 space-y-12">
       {/* Welcome/Intro Section */}
@@ -95,9 +97,11 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
       <section>
         <div className="flex flex-col sm:flex-row justify-between items-center mb-6">
           <h2 className="text-2xl font-semibold text-neutral-700">Your Projects</h2>
-          <Button onClick={onCreateNewProject} leftIcon={<PlusIcon />} className="mt-4 sm:mt-0">
-            Create New Project
-          </Button>
+          {canManageProjects && (
+            <Button onClick={onCreateNewProject} leftIcon={<PlusIcon />} className="mt-4 sm:mt-0">
+              Create New Project
+            </Button>
+          )}
         </div>
         {projects.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -115,10 +119,16 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
           <Card className="text-center">
              <BriefcaseIcon className="mx-auto h-16 w-16 text-neutral-400 mb-4" />
             <h3 className="text-xl font-semibold text-neutral-700 mb-2">No Projects Yet</h3>
-            <p className="text-neutral-500 mb-6">Get started by creating your first M&E project.</p>
-            <Button onClick={onCreateNewProject} leftIcon={<PlusIcon />}>
-              Create New Project
-            </Button>
+            <p className="text-neutral-500 mb-6">
+              {canManageProjects
+                ? 'Get started by creating your first M&E project.'
+                : 'No projects have been assigned yet. Contact your Project Manager or Administrator.'}
+            </p>
+            {canManageProjects && (
+              <Button onClick={onCreateNewProject} leftIcon={<PlusIcon />}>
+                Create New Project
+              </Button>
+            )}
           </Card>
         )}
       </section>

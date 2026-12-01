@@ -5,6 +5,7 @@ import Button from '../ui/Button';
 import Card from '../ui/Card';
 import { mealApiClient } from '../../services/apiClient';
 import { accessControl } from '../../services/authService';
+import { useUnsavedChanges } from '../../hooks/useUnsavedChanges';
 
 interface FormBuilderViewProps {
   activeProject: Project | null;
@@ -29,6 +30,9 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
   projectIndicators = [],
   onNavigateToSubmissions
 }) => {
+  const { setIsDirty } = useUnsavedChanges();
+  const canDesignForms = accessControl.canMutateIndicator();
+  const canCollectData = !accessControl.isReadOnly();
   const [forms, setForms] = useState<CollectionForm[]>([]);
   const [submissionsCountMap, setSubmissionsCountMap] = useState<Record<string, number>>({});
   const [isLoading, setIsLoading] = useState(false);
@@ -61,9 +65,9 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
     setIsLoading(true);
     setError(null);
     try {
-      const [formsRes, subsRes] = await Promise.all([
+      const [formsRes, countsRes] = await Promise.all([
         mealApiClient.getCollectionForms(activeProject.id),
-        mealApiClient.getFormSubmissions(activeProject.id)
+        mealApiClient.getCollectionFormSubmissionCounts(activeProject.id)
       ]);
 
       if (formsRes.error) {
@@ -72,12 +76,8 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
         setForms(formsRes.data || []);
       }
 
-      if (subsRes.data) {
-        const counts: Record<string, number> = {};
-        for (const sub of subsRes.data) {
-          counts[sub.formId] = (counts[sub.formId] || 0) + 1;
-        }
-        setSubmissionsCountMap(counts);
+      if (countsRes.data) {
+        setSubmissionsCountMap(countsRes.data);
       }
     } catch (err: any) {
       setError(err.message || 'Error querying database collection forms.');
@@ -89,6 +89,10 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
   useEffect(() => {
     loadForms();
   }, [loadForms]);
+
+  useEffect(() => {
+    return () => setIsDirty(false);
+  }, [setIsDirty]);
 
   const handleStartNewForm = () => {
     if (!activeProject) return;
@@ -189,6 +193,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
         });
         setIsEditing(false);
         setEditingForm(null);
+        setIsDirty(false);
         await loadForms();
       }
     } catch (e: any) {
@@ -227,6 +232,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
       updatedFields.push(fieldDraft);
     }
     setEditingForm({ ...editingForm, fields: updatedFields });
+    setIsDirty(true);
     setFieldDraft(null);
     setEditingFieldIdx(null);
   };
@@ -235,6 +241,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
     if (!editingForm) return;
     const updated = editingForm.fields.filter((_, i) => i !== idx);
     setEditingForm({ ...editingForm, fields: updated });
+    setIsDirty(true);
   };
 
   // Live Collection Runner
@@ -247,6 +254,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
 
   const handleAnswerChange = (fieldId: string, value: any) => {
     setCollectionAnswers(prev => ({ ...prev, [fieldId]: value }));
+    setIsDirty(true);
   };
 
   const handleSubmitData = async (e: React.FormEvent) => {
@@ -297,6 +305,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
         });
 
         setCollectionSuccess(true);
+        setIsDirty(false);
         await loadForms();
         setTimeout(() => {
           setActiveCollectingForm(null);
@@ -358,7 +367,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
               Review Submissions Queue
             </Button>
           )}
-          <Button onClick={handleStartNewForm} leftIcon={<PlusIcon />}>
+          <Button onClick={handleStartNewForm} leftIcon={<PlusIcon />} disabled={!canDesignForms}>
             Create New Form
           </Button>
         </div>
@@ -377,9 +386,11 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
           <p className="text-sm text-neutral-500 max-w-md mx-auto mt-1 mb-6">
             Create your first digital collection form for "{activeProject.name}" to capture routine survey, clinic or community data.
           </p>
-          <Button onClick={handleStartNewForm} leftIcon={<PlusIcon />}>
-            Build First Form
-          </Button>
+          {canDesignForms && (
+            <Button onClick={handleStartNewForm} leftIcon={<PlusIcon />}>
+              Build First Form
+            </Button>
+          )}
         </Card>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -422,26 +433,29 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                     variant="primary" 
                     leftIcon={<DevicePhoneMobileIcon className="w-4 h-4" />}
                     onClick={() => handleOpenCollectData(form)}
+                    disabled={!canCollectData}
                   >
                     Collect Data
                   </Button>
 
-                  <div className="flex items-center gap-1">
-                    <button 
-                      onClick={() => handleEditForm(form)}
-                      className="p-1.5 text-neutral-600 hover:text-primary hover:bg-neutral-100 rounded transition"
-                      title="Edit form structure"
-                    >
-                      <EditIcon className="w-4 h-4" />
-                    </button>
-                    <button 
-                      onClick={() => setDeletingFormId(form.id)}
-                      className="p-1.5 text-neutral-600 hover:text-red-600 hover:bg-red-50 rounded transition"
-                      title="Delete form"
-                    >
-                      <DeleteIcon className="w-4 h-4" />
-                    </button>
-                  </div>
+                  {canDesignForms && (
+                    <div className="flex items-center gap-1">
+                      <button 
+                        onClick={() => handleEditForm(form)}
+                        className="p-1.5 text-neutral-600 hover:text-primary hover:bg-neutral-100 rounded transition"
+                        title="Edit form structure"
+                      >
+                        <EditIcon className="w-4 h-4" />
+                      </button>
+                      <button 
+                        onClick={() => setDeletingFormId(form.id)}
+                        className="p-1.5 text-neutral-600 hover:text-red-600 hover:bg-red-50 rounded transition"
+                        title="Delete form"
+                      >
+                        <DeleteIcon className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               </Card>
             );
@@ -481,7 +495,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                 <p className="text-xs text-neutral-500">Configure questions, answer types, and mapped indicators.</p>
               </div>
               <button 
-                onClick={() => { setIsEditing(false); setEditingForm(null); }}
+                onClick={() => { setIsEditing(false); setEditingForm(null); setIsDirty(false); }}
                 className="text-neutral-400 hover:text-neutral-700 text-lg font-bold px-2"
               >
                 ✕
@@ -502,7 +516,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                     type="text" 
                     className="w-full px-3 py-2 border border-neutral-300 rounded-md text-sm focus:ring-2 focus:ring-primary focus:outline-hidden"
                     value={editingForm.title}
-                    onChange={(e) => setEditingForm({ ...editingForm, title: e.target.value })}
+                    onChange={(e) => { setEditingForm({ ...editingForm, title: e.target.value }); setIsDirty(true); }}
                     placeholder="e.g., Household Water & Sanitation Survey"
                   />
                 </div>
@@ -511,7 +525,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                   <select 
                     className="w-full px-3 py-2 border border-neutral-300 rounded-md text-sm bg-white"
                     value={editingForm.status}
-                    onChange={(e) => setEditingForm({ ...editingForm, status: e.target.value as any })}
+                    onChange={(e) => { setEditingForm({ ...editingForm, status: e.target.value as any }); setIsDirty(true); }}
                   >
                     <option value="draft">Draft (Private)</option>
                     <option value="published">Published (Ready for Field Enumerators)</option>
@@ -526,7 +540,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                   rows={2}
                   className="w-full px-3 py-2 border border-neutral-300 rounded-md text-sm focus:ring-2 focus:ring-primary focus:outline-hidden"
                   value={editingForm.description}
-                  onChange={(e) => setEditingForm({ ...editingForm, description: e.target.value })}
+                  onChange={(e) => { setEditingForm({ ...editingForm, description: e.target.value }); setIsDirty(true); }}
                   placeholder="Give instructions to enumerators regarding respondent sampling, consent, or verification..."
                 />
               </div>
@@ -581,7 +595,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
             </div>
 
             <div className="p-4 border-t border-neutral-200 bg-neutral-50 flex items-center justify-end gap-3">
-              <Button variant="secondary" onClick={() => { setIsEditing(false); setEditingForm(null); }} disabled={isSavingForm}>
+              <Button variant="secondary" onClick={() => { setIsEditing(false); setEditingForm(null); setIsDirty(false); }} disabled={isSavingForm}>
                 Cancel
               </Button>
               <Button onClick={handleSaveForm} disabled={isSavingForm}>
@@ -714,7 +728,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                 <h3 className="text-lg font-bold">{activeCollectingForm.title}</h3>
               </div>
               <button 
-                onClick={() => setActiveCollectingForm(null)}
+                onClick={() => { setActiveCollectingForm(null); setIsDirty(false); }}
                 className="text-white hover:text-blue-200 font-bold px-2 text-xl"
               >
                 ✕
@@ -864,7 +878,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                 ))}
 
                 <div className="pt-4 border-t border-neutral-200 flex items-center justify-end gap-3">
-                  <Button variant="secondary" onClick={() => setActiveCollectingForm(null)} disabled={isSubmittingData}>
+                  <Button variant="secondary" onClick={() => { setActiveCollectingForm(null); setIsDirty(false); }} disabled={isSubmittingData}>
                     Cancel
                   </Button>
                   <Button type="submit" disabled={isSubmittingData}>

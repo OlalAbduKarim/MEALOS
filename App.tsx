@@ -57,7 +57,6 @@ import ReportGeneratorView from './components/features/ReportGeneratorView';
 import AuditTrailView from './components/features/AuditTrailView';
 import UserManagementView from './components/features/UserManagementView';
 import { AuthModal } from './components/auth/AuthModal';
-import { mealStorage } from './services/mealStorage';
 import { accessControl } from './services/authService';
 import { UserRole, UserProfile, Organisation } from './types';
 import { useUnsavedChangesManager, UnsavedChangesContext } from './hooks/useUnsavedChanges';
@@ -109,8 +108,8 @@ const App: React.FC = () => {
   const [isInitialAuthResolving, setIsInitialAuthResolving] = useState<boolean>(true);
   const [currentOrganisation, setCurrentOrganisation] = useState<Organisation | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [organisations, setOrganisations] = useState<Organisation[]>(() => mealStorage.getOrganisations());
-  const [activeOrgId, setActiveOrgId] = useState(() => mealStorage.getActiveOrganisationId());
+  const [organisations, setOrganisations] = useState<Organisation[]>([]);
+  const [activeOrgId, setActiveOrgId] = useState<string>('');
   const [activeRole, setActiveRole] = useState<UserRole>(() => accessControl.getCurrentRole());
   const [dismissDbBanner, setDismissDbBanner] = useState(false);
   const [showDbDetails, setShowDbDetails] = useState(false);
@@ -119,6 +118,14 @@ const App: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [dbHealth, setDbHealth] = useState<{ connected: boolean; message: string; writeAllowed: boolean; rlsNotice?: string } | null>(null);
+
+  // Scoped Pagination & Lazy Portfolio State
+  const [projectsMeta, setProjectsMeta] = useState({ totalCount: 0, page: 1, hasMore: false, isLoadingMore: false });
+  const [indicatorsMeta, setIndicatorsMeta] = useState({ totalCount: 0, page: 1, hasMore: false, isLoadingMore: false });
+  const [dataPointsMeta, setDataPointsMeta] = useState({ totalCount: 0, page: 1, hasMore: false, isLoadingMore: false });
+  const [portfolioIndicators, setPortfolioIndicators] = useState<Indicator[]>([]);
+  const [portfolioDataPoints, setPortfolioDataPoints] = useState<DataPoint[]>([]);
+  const [isPortfolioLoading, setIsPortfolioLoading] = useState(false);
 
   const defaultToc: Omit<TheoryOfChangeFramework, 'id' | 'projectId' | 'lastUpdated'> = { inputs: '', activities: '', outputs: '', outcomes: '', impact: '', assumptions: '' };
   const defaultLogFrame: Omit<LogFrameFramework, 'id' | 'projectId' | 'lastUpdated'> = { goal: '', outcomes: '', outputs: '', activities: '', goalIndicators: '', outcomeIndicators: '', outputIndicators: '', activityIndicators: '', goalMov: '', outcomeMov: '', outputMov: '', activityMov: '', goalAssumptions: '', outcomeAssumptions: '', outputAssumptions: '', activityAssumptions: '' };
@@ -177,36 +184,73 @@ const App: React.FC = () => {
 
   // Listen to Auth State Changes
   useEffect(() => {
-    const unsubscribe = accessControl.onAuthChange((session) => {
+    const unsubscribe = accessControl.onAuthChange((session, isResolved) => {
       setCurrentUser(session?.user || null);
       if (session?.user) {
         setActiveRole(session.user.role);
         if (session.user.organisationId) {
           setActiveOrgId(session.user.organisationId);
+        } else {
+          setActiveOrgId('');
         }
+      } else {
+        setActiveRole('viewer');
+        setActiveOrgId('');
       }
-      setIsInitialAuthResolving(false);
+      if (isResolved) {
+        setIsInitialAuthResolving(false);
+      }
     });
     return unsubscribe;
   }, []);
 
   const initializeData = useCallback(async () => {
+    if (isInitialAuthResolving) return;
+    if (!currentUser || !currentUser.organisationId) {
+      setProjects([]);
+      setIndicators([]);
+      setDataPoints([]);
+      setPortfolioIndicators([]);
+      setPortfolioDataPoints([]);
+      setSuccessStories([]);
+      setLessonsLearned([]);
+      setProjectsMeta({ totalCount: 0, page: 1, hasMore: false, isLoadingMore: false });
+      setIndicatorsMeta({ totalCount: 0, page: 1, hasMore: false, isLoadingMore: false });
+      setDataPointsMeta({ totalCount: 0, page: 1, hasMore: false, isLoadingMore: false });
+      setActiveProjectId(null);
+      setProjectsLoaded(true);
+      setIsLoading(false);
+      return;
+    }
+
     setIsLoading(true);
     try {
-      const orgId = currentUser?.organisationId || activeOrgId || undefined;
-      // Fetch essential application data first for fast load times
-      const [projRes, indRes, dpRes, orgsRes] = await Promise.all([
-        mealApiClient.getProjects(orgId),
-        mealApiClient.getIndicators(),
-        mealApiClient.getDataPoints(),
-        mealApiClient.getOrganisations()
+      const orgId = currentUser.role === 'platform_admin' && activeOrgId
+        ? activeOrgId
+        : currentUser.organisationId;
+
+      // Boot ONLY with organisation-scoped paginated projects (zero global indicators/data_points table scans)
+      const [projPageRes, orgsRes] = await Promise.all([
+        mealApiClient.getProjectsPage({ organisationId: orgId, page: 1, pageSize: 50 }),
+        currentUser.role === 'platform_admin'
+          ? mealApiClient.getOrganisations()
+          : Promise.resolve({ success: true, data: [] as Organisation[] })
       ]);
 
-      const projectsData = projRes.data || [];
+      if (!projPageRes.success && projPageRes.error) {
+        setError(`Database error: ${projPageRes.error}`);
+      }
+
+      const projPage = projPageRes.data;
+      const projectsData = projPage?.items || [];
       setProjects(projectsData);
-      setIndicators(indRes.data || []);
-      setDataPoints(dpRes.data || []);
-      
+      setProjectsMeta({
+        totalCount: projPage?.totalCount ?? projectsData.length,
+        page: 1,
+        hasMore: Boolean(projPage?.hasMore),
+        isLoadingMore: false
+      });
+
       if (orgsRes.data && orgsRes.data.length > 0) {
         setOrganisations(orgsRes.data);
       }
@@ -217,53 +261,242 @@ const App: React.FC = () => {
         }
       } else {
         setActiveProjectId(null);
+        setIndicators([]);
+        setDataPoints([]);
       }
     } catch (err: any) {
       console.warn('Initial data synchronization notice:', err);
+      setError(err?.message || 'Failed to synchronize workspace data from Supabase.');
     } finally {
       setProjectsLoaded(true);
       setIsLoading(false);
     }
-  }, [activeProjectId, setActiveProjectId, currentUser, activeOrgId]);
+  }, [isInitialAuthResolving, currentUser, activeOrgId, activeProjectId, setActiveProjectId]);
 
   useEffect(() => {
     initializeData();
+  }, [isInitialAuthResolving, currentUser?.id, currentUser?.organisationId, activeOrgId]);
+
+  useEffect(() => {
     testSupabaseConnection().then(setDbHealth);
   }, []);
 
-  // Framework Data Loader
+  // Project-Scoped Indicators, Paginated DataPoints, Frameworks, Success Stories & Lessons Learned Loader
   useEffect(() => {
-    if (!activeProjectId) {
+    if (!activeProjectId || !currentUser?.organisationId) {
+      setIndicators([]);
+      setDataPoints([]);
+      setIndicatorsMeta({ totalCount: 0, page: 1, hasMore: false, isLoadingMore: false });
+      setDataPointsMeta({ totalCount: 0, page: 1, hasMore: false, isLoadingMore: false });
       setActiveTheoryOfChange(null);
       setActiveLogFrame(null);
       setActiveResultsChain(null);
+      setSuccessStories([]);
+      setLessonsLearned([]);
       return;
     }
 
     let isMounted = true;
-    async function loadFrameworks() {
+    async function loadActiveProjectScope() {
+      setIsLoading(true);
       try {
-        const [toc, lf, rc] = await Promise.all([
+        const [indPageRes, toc, lf, rc, storiesRes, lessonsRes] = await Promise.all([
+          mealApiClient.getIndicatorsPage({ projectId: activeProjectId!, page: 1, pageSize: 100 }),
           mealApiClient.getTheoryOfChange(activeProjectId!),
           mealApiClient.getLogFrame(activeProjectId!),
-          mealApiClient.getResultsChain(activeProjectId!)
+          mealApiClient.getResultsChain(activeProjectId!),
+          mealApiClient.getSuccessStories(activeProjectId!),
+          mealApiClient.getLessonsLearned(activeProjectId!)
         ]);
 
         if (!isMounted) return;
+
+        const indItems = indPageRes.data?.items || [];
+        if (!indPageRes.success && indPageRes.error) {
+          setError(`Failed to load project indicators: ${indPageRes.error}`);
+        } else {
+          setIndicators(indItems);
+          setIndicatorsMeta({
+            totalCount: indPageRes.data?.totalCount ?? indItems.length,
+            page: 1,
+            hasMore: Boolean(indPageRes.data?.hasMore),
+            isLoadingMore: false
+          });
+        }
+
+        // Fetch paginated data points strictly scoped to this project's indicators
+        const indIds = indItems.map(i => i.id);
+        const dpPageRes = await mealApiClient.getDataPointsPage({
+          projectId: activeProjectId!,
+          indicatorIds: indIds,
+          page: 1,
+          pageSize: 200
+        });
+
+        if (!isMounted) return;
+        if (!dpPageRes.success && dpPageRes.error) {
+          setError(`Failed to load project data points: ${dpPageRes.error}`);
+        } else {
+          const dpItems = dpPageRes.data?.items || [];
+          setDataPoints(dpItems);
+          setDataPointsMeta({
+            totalCount: dpPageRes.data?.totalCount ?? dpItems.length,
+            page: 1,
+            hasMore: Boolean(dpPageRes.data?.hasMore),
+            isLoadingMore: false
+          });
+        }
+
         setActiveTheoryOfChange(toc || { projectId: activeProjectId!, ...defaultToc, lastUpdated: new Date().toISOString() });
         setActiveLogFrame(lf || { projectId: activeProjectId!, ...defaultLogFrame, lastUpdated: new Date().toISOString() });
         setActiveResultsChain(rc || { projectId: activeProjectId!, ...defaultResultsChain, lastUpdated: new Date().toISOString() });
-      } catch (err) {
-        console.warn('Framework sync notice:', err);
+
+        if (!storiesRes.success && storiesRes.error) {
+          setError(`Failed to load success stories from Supabase: ${storiesRes.error}`);
+        } else {
+          setSuccessStories(storiesRes.data || []);
+        }
+
+        if (!lessonsRes.success && lessonsRes.error) {
+          setError(`Failed to load lessons learned from Supabase: ${lessonsRes.error}`);
+        } else {
+          setLessonsLearned(lessonsRes.data || []);
+        }
+      } catch (err: any) {
+        console.warn('Project details sync notice:', err);
+        if (isMounted) {
+          setError(err?.message || 'Failed to load project workspace from Supabase.');
+        }
+      } finally {
+        if (isMounted) {
+          setIsLoading(false);
+        }
       }
     }
 
-    loadFrameworks();
+    loadActiveProjectScope();
 
     return () => {
       isMounted = false;
     };
-  }, [activeProjectId]);
+  }, [activeProjectId, currentUser?.organisationId]);
+
+  // Lazy On-Demand Loader for Cross-Project Portfolio Views (Organisation-Scoped)
+  useEffect(() => {
+    const needsPortfolio =
+      currentMainView === 'multi_project_dashboard' ||
+      currentMainView === 'view_dashboards' ||
+      currentMainView === 'indicator_library';
+
+    if (!needsPortfolio || !currentUser?.organisationId) return;
+
+    let isMounted = true;
+    async function loadPortfolioScope() {
+      const orgProjectIds = projects.map(p => p.id);
+      if (orgProjectIds.length === 0) {
+        setPortfolioIndicators([]);
+        setPortfolioDataPoints([]);
+        return;
+      }
+
+      setIsPortfolioLoading(true);
+      try {
+        const indRes = await mealApiClient.getIndicatorsPage({
+          projectIds: orgProjectIds,
+          page: 1,
+          pageSize: 200
+        });
+        if (!isMounted) return;
+
+        const orgInds = indRes.data?.items || [];
+        setPortfolioIndicators(orgInds);
+
+        if (currentMainView !== 'indicator_library' && orgInds.length > 0) {
+          const dpRes = await mealApiClient.getBoundedDataPointsForIndicators(
+            orgInds.map(i => i.id),
+            100
+          );
+          if (isMounted && dpRes.success) {
+            setPortfolioDataPoints(dpRes.data || []);
+          }
+        }
+      } catch (e: any) {
+        if (isMounted) {
+          setError(e?.message || 'Failed to load organisation portfolio metrics.');
+        }
+      } finally {
+        if (isMounted) {
+          setIsPortfolioLoading(false);
+        }
+      }
+    }
+
+    loadPortfolioScope();
+    return () => {
+      isMounted = false;
+    };
+  }, [currentMainView, projects, currentUser?.organisationId]);
+
+  const handleLoadMoreDataPoints = useCallback(async () => {
+    if (!activeProjectId || dataPointsMeta.isLoadingMore || !dataPointsMeta.hasMore) return;
+    const nextPage = dataPointsMeta.page + 1;
+    setDataPointsMeta(prev => ({ ...prev, isLoadingMore: true }));
+    try {
+      const res = await mealApiClient.getDataPointsPage({
+        projectId: activeProjectId,
+        indicatorIds: indicators.map(i => i.id),
+        page: nextPage,
+        pageSize: 200
+      });
+      if (!res.success) {
+        setError(res.error || 'Failed to load next page of data points.');
+        setDataPointsMeta(prev => ({ ...prev, isLoadingMore: false }));
+        return;
+      }
+      const nextItems = res.data?.items || [];
+      setDataPoints(prev => {
+        const existing = new Set(prev.map(d => d.id));
+        return [...prev, ...nextItems.filter(d => !existing.has(d.id))];
+      });
+      setDataPointsMeta({
+        totalCount: res.data?.totalCount ?? dataPointsMeta.totalCount,
+        page: nextPage,
+        hasMore: Boolean(res.data?.hasMore),
+        isLoadingMore: false
+      });
+    } catch (e: any) {
+      setError(e?.message || 'Failed to load additional data points.');
+      setDataPointsMeta(prev => ({ ...prev, isLoadingMore: false }));
+    }
+  }, [activeProjectId, dataPointsMeta, indicators]);
+
+  const handleLoadMoreProjects = useCallback(async () => {
+    const orgId = currentUser?.role === 'platform_admin' && activeOrgId
+      ? activeOrgId
+      : currentUser?.organisationId;
+    if (!orgId || projectsMeta.isLoadingMore || !projectsMeta.hasMore) return;
+    const nextPage = projectsMeta.page + 1;
+    setProjectsMeta(prev => ({ ...prev, isLoadingMore: true }));
+    try {
+      const res = await mealApiClient.getProjectsPage({ organisationId: orgId, page: nextPage, pageSize: 50 });
+      if (res.success && res.data) {
+        setProjects(prev => {
+          const existing = new Set(prev.map(p => p.id));
+          return [...prev, ...res.data!.items.filter(p => !existing.has(p.id))];
+        });
+        setProjectsMeta({
+          totalCount: res.data.totalCount,
+          page: nextPage,
+          hasMore: res.data.hasMore,
+          isLoadingMore: false
+        });
+      } else {
+        setProjectsMeta(prev => ({ ...prev, isLoadingMore: false }));
+      }
+    } catch {
+      setProjectsMeta(prev => ({ ...prev, isLoadingMore: false }));
+    }
+  }, [currentUser, activeOrgId, projectsMeta]);
 
   useEffect(() => {
     if (!activeProjectId) { 
@@ -291,82 +524,150 @@ const App: React.FC = () => {
 
   // Project CRUD
   const handleCreateProject = useCallback(async (projectData: Omit<Project, 'id'>) => {
+    const targetOrgId = currentUser?.role === 'platform_admin' && activeOrgId
+      ? activeOrgId
+      : (currentUser?.organisationId || activeOrgId);
+    if (!targetOrgId) {
+      const msg = "No organisation assigned to your account. Cannot create project.";
+      setError(msg);
+      throw new Error(msg);
+    }
     setIsLoading(true); setError(null);
     try {
       const createdId = `proj_${Date.now()}`;
-      const newProj: Project = { id: createdId, ...projectData, organisationId: activeOrgId || 'org_default' };
+      const newProj: Project = { id: createdId, ...projectData, organisationId: targetOrgId };
       const res = await mealApiClient.saveProject(newProj);
       if (!res.success) {
-        setError(res.error || "Failed to create project in Supabase.");
-        return;
+        const msg = res.error || "Failed to create project in Supabase.";
+        setError(msg);
+        throw new Error(msg);
       }
       setProjects(prev => [newProj, ...prev]);
       setActiveProjectId(createdId);
-      mealStorage.logAudit(activeOrgId, createdId, 'Project Created', 'Project', createdId, `Created project "${projectData.name}"`);
+      await mealApiClient.logAudit({
+        organisationId: targetOrgId,
+        projectId: createdId,
+        actorName: currentUser?.name || 'User',
+        actorRole: activeRole,
+        action: 'Project Created',
+        entityType: 'Project',
+        entityId: createdId,
+        details: `Created project "${projectData.name}"`
+      });
       setActiveAppScreenTab('project_home'); 
       setCurrentMainView(null); 
     } catch (e: any) { 
       console.error("Error creating project: ", e); 
-      setError(e.message || "Failed to create project."); 
+      const msg = e.message || "Failed to create project.";
+      setError(msg);
+      throw new Error(msg);
     } finally { 
       setIsLoading(false); 
     }
-  }, [setActiveProjectId, activeOrgId]);
+  }, [setActiveProjectId, activeOrgId, currentUser, activeRole]);
 
   const handleUpdateProjectDetails = useCallback(async (updatedProjectData: Project) => {
     setIsLoading(true); setError(null);
     try {
       const res = await mealApiClient.saveProject(updatedProjectData);
       if (!res.success) {
-        setError(res.error || "Failed to update project in Supabase.");
-        return;
+        const msg = res.error || "Failed to update project in Supabase.";
+        setError(msg);
+        throw new Error(msg);
       }
       setProjects(prev => prev.map(p => p.id === updatedProjectData.id ? updatedProjectData : p));
-      mealStorage.logAudit(activeOrgId, updatedProjectData.id, 'Project Details Updated', 'Project', updatedProjectData.id, `Updated "${updatedProjectData.name}"`);
+      await mealApiClient.logAudit({
+        organisationId: updatedProjectData.organisationId || activeOrgId,
+        projectId: updatedProjectData.id,
+        actorName: currentUser?.name || 'User',
+        actorRole: activeRole,
+        action: 'Project Details Updated',
+        entityType: 'Project',
+        entityId: updatedProjectData.id,
+        details: `Updated "${updatedProjectData.name}"`
+      });
     } catch (e: any) { 
       console.error("Error updating project: ", e); 
-      setError(e.message || "Failed to update project details."); 
+      const msg = e.message || "Failed to update project details.";
+      setError(msg);
+      throw new Error(msg);
     } finally { 
       setIsLoading(false); 
     }
-  }, [activeOrgId]);
+  }, [activeOrgId, currentUser, activeRole]);
   
   const handleDeleteProject = useCallback(async (projectId: string) => {
     setIsLoading(true); setError(null);
     try {
-      await mealApiClient.deleteProject(projectId);
+      const res = await mealApiClient.deleteProject(projectId);
+      if (!res.success) {
+        setError(res.error || "Failed to delete project from Supabase.");
+        return;
+      }
       setProjects(prev => prev.filter(p => p.id !== projectId));
       setIndicators(prev => prev.filter(i => i.projectId !== projectId));
       if (activeProjectId === projectId) {
         setActiveProjectId(null); setCurrentMainView(null); setActiveAppScreenTab('home');
       }
-      mealStorage.logAudit(activeOrgId, projectId, 'Project Deleted', 'Project', projectId, 'Deleted project and associated indicators');
+      await mealApiClient.logAudit({
+        organisationId: currentUser?.organisationId || activeOrgId,
+        projectId,
+        actorName: currentUser?.name || 'User',
+        actorRole: activeRole,
+        action: 'Project Deleted',
+        entityType: 'Project',
+        entityId: projectId,
+        details: 'Deleted project and associated indicators'
+      });
     } catch (e: any) { 
       console.error("Error deleting project: ", e); 
-      setError("Failed to delete project."); 
+      setError(e?.message || "Failed to delete project."); 
     } finally { 
       setIsLoading(false); 
     }
-  }, [activeProjectId, setActiveProjectId, activeOrgId]);
+  }, [activeProjectId, setActiveProjectId, activeOrgId, currentUser, activeRole]);
 
-  const handleRoleChange = useCallback((role: UserRole) => {
-    setActiveRole(role);
-    mealStorage.setActiveRole(role);
-    mealStorage.logAudit(activeOrgId, activeProjectId || undefined, 'Role Switched', 'UserProfile', role, `Switched persona role to ${role}`);
-  }, [activeOrgId, activeProjectId]);
+  const handleRoleChange = useCallback((_role: UserRole) => {
+    // Role changes must be enforced server-side in user_profiles, never spoofed client-side
+    setError("Role changes must be configured by an administrator in Supabase user profiles.");
+  }, []);
 
   const handleOrgChange = useCallback((orgId: string) => {
+    if (currentUser?.role !== 'platform_admin') return;
+    mealApiClient.clearCache();
     setActiveOrgId(orgId);
-    mealStorage.setActiveOrganisationId(orgId);
-    mealStorage.logAudit(orgId, undefined, 'Organisation Switched', 'Organisation', orgId, `Switched active organization to ${orgId}`);
-  }, []);
+    mealApiClient.logAudit({
+      organisationId: orgId,
+      actorName: currentUser.name,
+      actorRole: activeRole,
+      action: 'Organisation Switched',
+      entityType: 'Organisation',
+      entityId: orgId,
+      details: `Switched active organization to ${orgId}`
+    });
+  }, [currentUser, activeRole]);
 
   const handleSignOut = useCallback(async () => {
     await accessControl.signOut();
     setCurrentUser(null);
     setCurrentOrganisation(null);
+    setActiveRole('viewer');
+    setActiveOrgId('');
+    setProjects([]);
+    setIndicators([]);
+    setDataPoints([]);
+    setPortfolioIndicators([]);
+    setPortfolioDataPoints([]);
+    setSuccessStories([]);
+    setLessonsLearned([]);
+    setActiveTheoryOfChange(null);
+    setActiveLogFrame(null);
+    setActiveResultsChain(null);
+    setActiveProjectId(null);
+    setCurrentMainView(null);
+    setActiveAppScreenTab('home');
     mealApiClient.clearCache();
-  }, []);
+  }, [setActiveProjectId]);
 
   const handleSelectProject = useCallback((projectId: string) => {
     confirmNavigation(() => {
@@ -430,23 +731,32 @@ const App: React.FC = () => {
   }, [confirmNavigation, activeProjectId, updateHistory, setActiveProjectId]);
 
   const logAudit = useCallback((params: { action: string; entityType: string; entityId: string; details: string; performedBy?: string }) => {
-    mealStorage.logAudit(
-      activeProject?.organisationId || mealStorage.getActiveOrganisationId(),
-      activeProject?.id,
-      params.action,
-      params.entityType,
-      params.entityId,
-      `${params.details} (Actor: ${params.performedBy || activeRole})`
-    );
-  }, [activeProject, activeRole]);
+    const orgId = activeProject?.organisationId || currentUser?.organisationId || activeOrgId;
+    if (!orgId) return;
+    mealApiClient.logAudit({
+      organisationId: orgId,
+      projectId: activeProject?.id,
+      actorName: currentUser?.name || params.performedBy || activeRole,
+      actorRole: activeRole,
+      action: params.action,
+      entityType: params.entityType,
+      entityId: params.entityId,
+      details: `${params.details} (Actor: ${params.performedBy || activeRole})`
+    });
+  }, [activeProject, activeRole, currentUser, activeOrgId]);
 
   // Indicator CRUD
   // Indicator CRUD
   const handleAddIndicator = useCallback(async (indicatorData: Omit<Indicator, 'id'>) => {
-    if (!activeProject) { setError("Active project not available."); return; }
+    if (!activeProject) {
+      const msg = "Active project not available.";
+      setError(msg);
+      throw new Error(msg);
+    }
     if (!accessControl.canMutateIndicator()) {
-      setError("Access Denied: Donors, field enumerators, and read-only roles cannot create indicators.");
-      return;
+      const msg = "Access Denied: Donors, field enumerators, and read-only roles cannot create indicators.";
+      setError(msg);
+      throw new Error(msg);
     }
     setIsLoading(true); setError(null);
     try {
@@ -456,29 +766,40 @@ const App: React.FC = () => {
         projectId: activeProject.id,
         statusThresholds: indicatorData.statusThresholds || { ...DEFAULT_STATUS_THRESHOLDS }
       };
-      await mealApiClient.saveIndicator(newInd);
+      const res = await mealApiClient.saveIndicator(newInd);
+      if (!res.success) {
+        throw new Error(res.error || "Failed to save indicator to Supabase.");
+      }
       setIndicators(prev => [...prev, newInd]);
       logAudit({ action: 'CREATE', entityType: 'indicator', entityId: newInd.id, details: `Created indicator: ${newInd.name}`, performedBy: activeRole });
     } catch (e: any) { 
       console.warn("Error adding indicator: ", e);
-      setError("Failed to add indicator.");
+      const msg = e.message || "Failed to add indicator.";
+      setError(msg);
+      throw new Error(msg);
     } 
     finally { setIsLoading(false); }
   }, [activeProject, activeRole, logAudit]);
 
   const handleEditIndicator = useCallback(async (updatedIndicatorData: Indicator) => {
     if (!accessControl.canMutateIndicator()) {
-      setError("Access Denied: Donors, field enumerators, and read-only roles cannot edit indicators.");
-      return;
+      const msg = "Access Denied: Donors, field enumerators, and read-only roles cannot edit indicators.";
+      setError(msg);
+      throw new Error(msg);
     }
     setIsLoading(true); setError(null);
     try {
-      await mealApiClient.saveIndicator(updatedIndicatorData);
+      const res = await mealApiClient.saveIndicator(updatedIndicatorData);
+      if (!res.success) {
+        throw new Error(res.error || "Failed to update indicator in Supabase.");
+      }
       setIndicators(prev => prev.map(ind => ind.id === updatedIndicatorData.id ? updatedIndicatorData : ind));
       logAudit({ action: 'UPDATE', entityType: 'indicator', entityId: updatedIndicatorData.id, details: `Updated indicator: ${updatedIndicatorData.name}`, performedBy: activeRole });
     } catch (e: any) { 
       console.warn("Error updating indicator: ", e);
-      setError("Failed to update indicator.");
+      const msg = e.message || "Failed to update indicator.";
+      setError(msg);
+      throw new Error(msg);
     } 
     finally { setIsLoading(false); }
   }, [activeRole, logAudit]);
@@ -490,13 +811,17 @@ const App: React.FC = () => {
     }
     setIsLoading(true); setError(null);
     try {
-      await mealApiClient.deleteIndicator(indicatorId);
+      const res = await mealApiClient.deleteIndicator(indicatorId);
+      if (!res.success) {
+        setError(res.error || "Failed to delete indicator from Supabase.");
+        return;
+      }
       setIndicators(prev => prev.filter(ind => ind.id !== indicatorId));
       setDataPoints(prev => prev.filter(dp => dp.indicatorId !== indicatorId));
       logAudit({ action: 'DELETE', entityType: 'indicator', entityId: indicatorId, details: `Deleted indicator ${indicatorId}`, performedBy: activeRole });
     } catch (e: any) { 
       console.warn("Error deleting indicator: ", e);
-      setError("Failed to delete indicator.");
+      setError(e?.message || "Failed to delete indicator.");
     } 
     finally { setIsLoading(false); }
   }, [activeRole, logAudit]);
@@ -504,42 +829,60 @@ const App: React.FC = () => {
   // DataPoint Direct Handlers for Submissions, Import & Cleaning
   const handleAddDataPointRaw = useCallback(async (dataPointData: Omit<DataPoint, 'id'>) => {
     if (accessControl.isReadOnly()) {
-      setError("Access Denied: Donors have read-only access and cannot add data points.");
-      return;
+      const msg = "Access Denied: Donors have read-only access and cannot add data points.";
+      setError(msg);
+      throw new Error(msg);
     }
     setIsLoading(true);
     try {
       const newDp: DataPoint = {
         id: 'dp_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
         ...dataPointData,
+        projectId: dataPointData.projectId || activeProjectId || undefined,
         tags: dataPointData.tags || {}
       };
-      await mealApiClient.saveDataPoint(newDp);
-      setDataPoints(prev => [...prev, newDp]);
+      const res = await mealApiClient.saveDataPoint(newDp);
+      if (!res.success) {
+        throw new Error(res.error || "Failed to save data point to Supabase.");
+      }
+      setDataPoints(prev => [newDp, ...prev]);
+      setDataPointsMeta(prev => ({ ...prev, totalCount: prev.totalCount + 1 }));
       logAudit({ action: 'CREATE', entityType: 'datapoint', entityId: newDp.id, details: `Added data point: ${newDp.actualValue} for indicator ${newDp.indicatorId}`, performedBy: activeRole });
     } catch (e: any) {
-      console.warn("Fallback local datapoint add", e);
+      const msg = e.message || "Failed to save data point.";
+      setError(msg);
+      throw new Error(msg);
     } finally {
       setIsLoading(false);
     }
-  }, [activeRole, logAudit]);
+  }, [activeProjectId, activeRole, logAudit]);
 
   const handleUpdateDataPointRaw = useCallback(async (updatedDp: DataPoint) => {
     if (accessControl.isReadOnly()) {
-      setError("Access Denied: Donors have read-only access and cannot clean or update data points.");
-      return;
+      const msg = "Access Denied: Donors have read-only access and cannot clean or update data points.";
+      setError(msg);
+      throw new Error(msg);
     }
     setIsLoading(true);
     try {
-      await mealApiClient.saveDataPoint(updatedDp);
-      setDataPoints(prev => prev.map(dp => dp.id === updatedDp.id ? updatedDp : dp));
-      logAudit({ action: 'UPDATE', entityType: 'datapoint', entityId: updatedDp.id, details: `Cleaned/Updated data point ${updatedDp.id}: ${updatedDp.actualValue} (${updatedDp.verificationStatus})`, performedBy: activeRole });
+      const dpWithProject: DataPoint = {
+        ...updatedDp,
+        projectId: updatedDp.projectId || activeProjectId || undefined
+      };
+      const res = await mealApiClient.saveDataPoint(dpWithProject);
+      if (!res.success) {
+        throw new Error(res.error || "Failed to update data point in Supabase.");
+      }
+      setDataPoints(prev => prev.map(dp => dp.id === dpWithProject.id ? dpWithProject : dp));
+      logAudit({ action: 'UPDATE', entityType: 'datapoint', entityId: dpWithProject.id, details: `Cleaned/Updated data point ${dpWithProject.id}: ${dpWithProject.actualValue} (${dpWithProject.verificationStatus})`, performedBy: activeRole });
     } catch (e: any) {
-      console.warn("Fallback local datapoint update", e);
+      const msg = e.message || "Failed to update data point.";
+      setError(msg);
+      throw new Error(msg);
     } finally {
       setIsLoading(false);
     }
-  }, [activeRole, logAudit]);
+  }, [activeProjectId, activeRole, logAudit]);
 
   // DataPoint Modal CRUD
   const handleAddDataPoint = useCallback(async (dataPointData: Omit<DataPoint, 'id' | 'indicatorId'>) => {
@@ -551,9 +894,13 @@ const App: React.FC = () => {
     });
   }, [modalState.data, handleAddDataPointRaw]);
 
-  // Success Story CRUD
+  // Success Story CRUD (Supabase)
   const handleAddSuccessStory = useCallback(async (storyData: Omit<SuccessStory, 'id' | 'projectId'>) => {
-    if (!activeProjectId) { setError("Active project not available."); return; }
+    if (!activeProjectId) {
+      const msg = "Active project not available.";
+      setError(msg);
+      throw new Error(msg);
+    }
     setIsLoading(true); setError(null);
     try {
       const newStory: SuccessStory = {
@@ -561,35 +908,66 @@ const App: React.FC = () => {
         projectId: activeProjectId,
         ...storyData
       };
-      mealStorage.saveSuccessStory(newStory);
+      const res = await mealApiClient.saveSuccessStory(newStory);
+      if (!res.success) {
+        throw new Error(res.error || "Failed to save success story to Supabase.");
+      }
       setSuccessStories(prev => [newStory, ...prev]);
-    } 
-    catch (e: any) { console.warn("Error adding success story: ", e); setError("Failed to add success story."); } 
-    finally { setIsLoading(false); }
-  }, [activeProjectId]);
+      logAudit({ action: 'CREATE', entityType: 'success_story', entityId: newStory.id, details: `Added success story: ${newStory.title}`, performedBy: activeRole });
+    } catch (e: any) {
+      console.warn("Error adding success story: ", e);
+      const msg = e?.message || "Failed to add success story.";
+      setError(msg);
+      throw new Error(msg);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [activeProjectId, activeRole, logAudit]);
 
   const handleEditSuccessStory = useCallback(async (updatedStory: SuccessStory) => {
     setIsLoading(true); setError(null);
     try {
-      mealStorage.saveSuccessStory(updatedStory);
+      const res = await mealApiClient.saveSuccessStory(updatedStory);
+      if (!res.success) {
+        throw new Error(res.error || "Failed to update success story in Supabase.");
+      }
       setSuccessStories(prev => prev.map(s => s.id === updatedStory.id ? updatedStory : s));
-    } catch (e: any) { console.warn("Error updating success story: ", e); setError("Failed to update success story."); } 
-    finally { setIsLoading(false); }
-  }, []);
+      logAudit({ action: 'UPDATE', entityType: 'success_story', entityId: updatedStory.id, details: `Updated success story: ${updatedStory.title}`, performedBy: activeRole });
+    } catch (e: any) {
+      console.warn("Error updating success story: ", e);
+      const msg = e?.message || "Failed to update success story.";
+      setError(msg);
+      throw new Error(msg);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [activeRole, logAudit]);
 
   const handleDeleteSuccessStory = useCallback(async (storyId: string) => {
     setIsLoading(true); setError(null);
     try {
-      mealStorage.deleteSuccessStory(storyId);
+      const res = await mealApiClient.deleteSuccessStory(storyId);
+      if (!res.success) {
+        setError(res.error || "Failed to delete success story from Supabase.");
+        return;
+      }
       setSuccessStories(prev => prev.filter(s => s.id !== storyId));
-    } 
-    catch (e: any) { console.warn("Error deleting success story: ", e); setError("Failed to delete success story."); } 
-    finally { setIsLoading(false); }
-  }, []);
+      logAudit({ action: 'DELETE', entityType: 'success_story', entityId: storyId, details: `Deleted success story ${storyId}`, performedBy: activeRole });
+    } catch (e: any) {
+      console.warn("Error deleting success story: ", e);
+      setError(e?.message || "Failed to delete success story.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [activeRole, logAudit]);
 
-  // Lesson Learned CRUD
+  // Lesson Learned CRUD (Supabase)
   const handleAddLessonLearned = useCallback(async (lessonData: Omit<LessonLearned, 'id' | 'projectId'>) => {
-    if (!activeProjectId) { setError("Active project not available."); return; }
+    if (!activeProjectId) {
+      const msg = "Active project not available.";
+      setError(msg);
+      throw new Error(msg);
+    }
     setIsLoading(true); setError(null);
     try {
       const newLesson: LessonLearned = {
@@ -597,63 +975,111 @@ const App: React.FC = () => {
         projectId: activeProjectId,
         ...lessonData
       };
-      mealStorage.saveLessonLearned(newLesson);
+      const res = await mealApiClient.saveLessonLearned(newLesson);
+      if (!res.success) {
+        throw new Error(res.error || "Failed to save lesson learned to Supabase.");
+      }
       setLessonsLearned(prev => [newLesson, ...prev]);
-    } 
-    catch (e: any) { console.warn("Error adding lesson learned: ", e); setError("Failed to add lesson learned."); } 
-    finally { setIsLoading(false); }
-  }, [activeProjectId]);
+      logAudit({ action: 'CREATE', entityType: 'lesson_learned', entityId: newLesson.id, details: `Documented lesson learned: ${newLesson.title}`, performedBy: activeRole });
+    } catch (e: any) {
+      console.warn("Error adding lesson learned: ", e);
+      const msg = e?.message || "Failed to add lesson learned.";
+      setError(msg);
+      throw new Error(msg);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [activeProjectId, activeRole, logAudit]);
 
   const handleEditLessonLearned = useCallback(async (updatedLesson: LessonLearned) => {
     setIsLoading(true); setError(null);
     try {
-      mealStorage.saveLessonLearned(updatedLesson);
+      const res = await mealApiClient.saveLessonLearned(updatedLesson);
+      if (!res.success) {
+        throw new Error(res.error || "Failed to update lesson learned in Supabase.");
+      }
       setLessonsLearned(prev => prev.map(l => l.id === updatedLesson.id ? updatedLesson : l));
-    } catch (e: any) { console.warn("Error updating lesson learned: ", e); setError("Failed to update lesson learned."); } 
-    finally { setIsLoading(false); }
-  }, []);
+      logAudit({ action: 'UPDATE', entityType: 'lesson_learned', entityId: updatedLesson.id, details: `Updated lesson learned: ${updatedLesson.title}`, performedBy: activeRole });
+    } catch (e: any) {
+      console.warn("Error updating lesson learned: ", e);
+      const msg = e?.message || "Failed to update lesson learned.";
+      setError(msg);
+      throw new Error(msg);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [activeRole, logAudit]);
 
   const handleDeleteLessonLearned = useCallback(async (lessonId: string) => {
     setIsLoading(true); setError(null);
     try {
-      mealStorage.deleteLessonLearned(lessonId);
+      const res = await mealApiClient.deleteLessonLearned(lessonId);
+      if (!res.success) {
+        setError(res.error || "Failed to delete lesson learned from Supabase.");
+        return;
+      }
       setLessonsLearned(prev => prev.filter(l => l.id !== lessonId));
-    } 
-    catch (e: any) { console.warn("Error deleting lesson learned: ", e); setError("Failed to delete lesson learned."); } 
-    finally { setIsLoading(false); }
-  }, []);
+      logAudit({ action: 'DELETE', entityType: 'lesson_learned', entityId: lessonId, details: `Deleted lesson learned ${lessonId}`, performedBy: activeRole });
+    } catch (e: any) {
+      console.warn("Error deleting lesson learned: ", e);
+      setError(e?.message || "Failed to delete lesson learned.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [activeRole, logAudit]);
 
   // Framework Save Handlers
   const handleSaveTheoryOfChange = useCallback(async (data: TheoryOfChangeFramework) => {
-    if (!activeProjectId) { setError("Active project not available."); return; }
+    if (!activeProjectId) { setError("Active project not available."); throw new Error("Active project not available."); }
     setIsLoading(true); setError(null);
     try {
       const saveData = { ...data, projectId: activeProjectId, lastUpdated: new Date().toISOString() };
-      await mealApiClient.saveTheoryOfChange(saveData);
+      const res = await mealApiClient.saveTheoryOfChange(saveData);
+      if (!res.success) {
+        throw new Error(res.error || "Failed to save Theory of Change data.");
+      }
       setActiveTheoryOfChange(saveData);
-    } catch (e: any) { console.warn("Error saving ToC data:", e); setError("Failed to save Theory of Change data."); } 
+    } catch (e: any) { 
+      console.warn("Error saving ToC data:", e); 
+      setError(e.message || "Failed to save Theory of Change data."); 
+      throw e;
+    } 
     finally { setIsLoading(false); }
   }, [activeProjectId]);
 
   const handleSaveLogFrame = useCallback(async (data: LogFrameFramework) => {
-    if (!activeProjectId) { setError("Active project not available."); return; }
+    if (!activeProjectId) { setError("Active project not available."); throw new Error("Active project not available."); }
     setIsLoading(true); setError(null);
     try {
       const saveData = { ...data, projectId: activeProjectId, lastUpdated: new Date().toISOString() };
-      await mealApiClient.saveLogFrame(saveData);
+      const res = await mealApiClient.saveLogFrame(saveData);
+      if (!res.success) {
+        throw new Error(res.error || "Failed to save LogFrame data.");
+      }
       setActiveLogFrame(saveData);
-    } catch (e: any) { console.warn("Error saving LogFrame data:", e); setError("Failed to save LogFrame data."); } 
+    } catch (e: any) { 
+      console.warn("Error saving LogFrame data:", e); 
+      setError(e.message || "Failed to save LogFrame data."); 
+      throw e;
+    } 
     finally { setIsLoading(false); }
   }, [activeProjectId]);
 
   const handleSaveResultsChain = useCallback(async (data: ResultsChainFramework) => {
-    if (!activeProjectId) { setError("Active project not available."); return; }
+    if (!activeProjectId) { setError("Active project not available."); throw new Error("Active project not available."); }
     setIsLoading(true); setError(null);
     try {
       const saveData = { ...data, projectId: activeProjectId, lastUpdated: new Date().toISOString() };
-      await mealApiClient.saveResultsChain(saveData);
+      const res = await mealApiClient.saveResultsChain(saveData);
+      if (!res.success) {
+        throw new Error(res.error || "Failed to save Results Chain data.");
+      }
       setActiveResultsChain(saveData);
-    } catch (e: any) { console.warn("Error saving Results Chain data:", e); setError("Failed to save Results Chain data."); } 
+    } catch (e: any) { 
+      console.warn("Error saving Results Chain data:", e); 
+      setError(e.message || "Failed to save Results Chain data."); 
+      throw e;
+    } 
     finally { setIsLoading(false); }
   }, [activeProjectId]);
 
@@ -699,6 +1125,10 @@ const App: React.FC = () => {
   }, [activeProject, indicators]);
 
 
+  const canManageProjects = accessControl.canMutateProject();
+  const canManageIndicators = accessControl.canMutateIndicator();
+  const isAdminUser = activeRole === 'platform_admin' || activeRole === 'org_admin';
+
   const homeScreenRibbonTabs = useMemo((): RibbonTabConfig[] => [
     {
       id: 'home', title: 'Application Home', icon: <HomeIcon />,
@@ -706,7 +1136,7 @@ const App: React.FC = () => {
         { 
           id: 'g_projects', title: 'Projects', 
           buttons: [
-            { id: 'b_create_project', label: 'New Project', icon: <PlusIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: () => handleOpenModal('CREATE_PROJECT'), tooltip: 'Start a new M&E project' },
+            { id: 'b_create_project', label: 'New Project', icon: <PlusIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: () => handleOpenModal('CREATE_PROJECT'), tooltip: canManageProjects ? 'Start a new M&E project' : 'Requires Project Manager or Admin role', disabled: !canManageProjects },
           ]
         },
         {
@@ -719,16 +1149,16 @@ const App: React.FC = () => {
              { id: 'b_pirs_templates_home', label: 'PIRS Templates', icon: <DocumentDuplicateIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('pirs_templates'); setActiveAppScreenTab('home'); updateHistory('home', 'pirs_templates', null); }), tooltip: 'View PIRS templates (Global)' },
           ]
         },
-         {
+         ...(isAdminUser ? [{
             id: 'g_system_access_home', title: 'System Admin',
              buttons: [
                 { id: 'b_admin_users_home', label: 'Users & Roles', icon: <UsersIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setActiveAppScreenTab('admin'); setCurrentMainView('manage_users'); updateHistory('admin', 'manage_users', null); }), tooltip: 'Manage system users and roles (Admin)' },
                 { id: 'b_app_settings_home', label: 'System Settings', icon: <SettingsIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setActiveAppScreenTab('admin'); setCurrentMainView('localization_settings'); updateHistory('admin', 'localization_settings', null); }), tooltip: 'Global application settings (e.g. localization, audit trail) (Admin)' },
              ]
-         }
+         }] : [])
       ]
     },
-  ], [handleOpenModal, setCurrentMainView, setActiveAppScreenTab, confirmNavigation, updateHistory]);
+  ], [handleOpenModal, setCurrentMainView, setActiveAppScreenTab, confirmNavigation, updateHistory, canManageProjects, isAdminUser]);
 
   const projectScreenRibbonTabs = useMemo((): RibbonTabConfig[] => {
     const createViewSetter = (view: FeatureViewType | null) => () => {
@@ -755,13 +1185,13 @@ const App: React.FC = () => {
           {
             id: 'g_p_details_config', title: 'Project Config',
             buttons: [
-              { id: 'b_p_project_settings', label: 'Edit Details', icon: <EditIcon className="w-5 h-5 mb-1"/>, onClick: () => handleOpenModal('EDIT_PROJECT_DETAILS', activeProject), tooltip: 'Edit project name, description, dates', disabled: !isProjectContext },
+              { id: 'b_p_project_settings', label: 'Edit Details', icon: <EditIcon className="w-5 h-5 mb-1"/>, onClick: () => handleOpenModal('EDIT_PROJECT_DETAILS', activeProject), tooltip: 'Edit project name, description, dates', disabled: !isProjectContext || !canManageProjects },
             ]
           },
           {
             id: 'g_p_core_indicators', title: 'Indicator Mgt.',
             buttons: [
-              { id: 'b_p_add_indicator', label: 'Add Indicator', icon: <PlusIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: () => handleOpenModal('ADD_INDICATOR'), tooltip: 'Define a new indicator for this project (includes target setting, metadata)', disabled: !isProjectContext },
+              { id: 'b_p_add_indicator', label: 'Add Indicator', icon: <PlusIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: () => handleOpenModal('ADD_INDICATOR'), tooltip: 'Define a new indicator for this project (includes target setting, metadata)', disabled: !isProjectContext || !canManageIndicators },
               { id: 'b_p_indicator_lib', label: 'Global Library', icon: <BookOpenIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('indicator_library'), tooltip: 'Access indicator library (all projects)' },
               { id: 'b_p_pirs', label: 'PIRS Templates', icon: <DocumentDuplicateIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('pirs_templates'), tooltip: 'View Performance Indicator Reference Sheet templates' },
             ]
@@ -869,8 +1299,8 @@ const App: React.FC = () => {
             },
         ]
       },
-       { 
-        id: 'admin', title: 'System Admin', icon: <AdminIcon />,
+      ...(isAdminUser ? [{ 
+        id: 'admin' as RibbonTabId, title: 'System Admin', icon: <AdminIcon />,
         groups: [
             {
                 id: 'g_admin_user_role', title: 'User & Role Mgt.',
@@ -894,9 +1324,9 @@ const App: React.FC = () => {
                 ]
             }
         ]
-      }
+      }] : [])
     ];
-  }, [activeProject, handleOpenModal, handleGoHome, setCurrentMainView, setActiveAppScreenTab, confirmNavigation, updateHistory, activeAppScreenTab, activeProjectId]); 
+  }, [activeProject, handleOpenModal, handleGoHome, setCurrentMainView, setActiveAppScreenTab, confirmNavigation, updateHistory, activeAppScreenTab, activeProjectId, canManageProjects, canManageIndicators, isAdminUser]); 
   
   const currentRibbonTabs = useMemo(() => {
     const isGlobalViewActive = currentMainView && GLOBAL_VIEWS.includes(currentMainView);
@@ -918,6 +1348,40 @@ const App: React.FC = () => {
           <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-primary mb-3"></div>
           <p className="text-neutral-700 font-medium">Resolving authenticated session and institutional profile...</p>
           <p className="text-neutral-500 text-xs mt-1">Connecting to Supabase live data store</p>
+        </div>
+      );
+    }
+
+    if (!currentUser) {
+      return (
+        <div className="max-w-lg mx-auto my-12 bg-white border border-neutral-200 rounded-xl shadow-md p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-full bg-primary-50 text-primary flex items-center justify-center mx-auto">
+            <ShieldCheckIcon className="w-7 h-7" />
+          </div>
+          <h2 className="text-xl font-bold text-neutral-900">Institutional Sign-In Required</h2>
+          <p className="text-sm text-neutral-600">
+            Sign in with your Supabase institutional account to access your organisation&apos;s live MEAL projects, indicators, and reports.
+          </p>
+          <div className="pt-2">
+            <Button onClick={() => setIsAuthModalOpen(true)} variant="primary">
+              Sign In / Register
+            </Button>
+          </div>
+        </div>
+      );
+    }
+
+    if (!currentUser.organisationId) {
+      return (
+        <div className="max-w-lg mx-auto my-12 bg-amber-50 border border-amber-200 rounded-xl shadow-sm p-8 text-center space-y-3">
+          <ShieldCheckIcon className="w-10 h-10 text-amber-600 mx-auto" />
+          <h2 className="text-lg font-bold text-amber-950">Account Pending Organisation Assignment</h2>
+          <p className="text-sm text-amber-900">
+            Your account (<span className="font-mono font-semibold">{currentUser.email}</span>) has been authenticated, but no institutional organisation has been assigned yet.
+          </p>
+          <p className="text-xs text-amber-800">
+            Please contact your organisation administrator to assign your profile to a workspace before accessing project data.
+          </p>
         </div>
       );
     }
@@ -955,7 +1419,14 @@ const App: React.FC = () => {
                 return activeProject ? <IndicatorTrackingTableView projectIndicators={projectIndicators} allDataPoints={dataPoints} activeProjectName={activeProject.name} /> : <PlaceholderFeatureView featureName="Indicator Tracking Table" />;
             case 'multi_project_dashboard':
             case 'view_dashboards':
-                return <MultiProjectDashboardView projects={projects} indicators={indicators} dataPoints={dataPoints} onSelectProject={handleSelectProject} />;
+                return isPortfolioLoading ? (
+                  <div className="p-12 text-center bg-white rounded-lg border border-neutral-200 m-6">
+                    <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-2" />
+                    <p className="text-xs text-neutral-500">Loading organisation portfolio indicators...</p>
+                  </div>
+                ) : (
+                  <MultiProjectDashboardView projects={projects} indicators={portfolioIndicators} dataPoints={portfolioDataPoints} onSelectProject={handleSelectProject} />
+                );
             case 'project_map':
                 return <ProjectMapView activeProject={activeProject} />;
             case 'ai_insights':
@@ -1024,10 +1495,24 @@ const App: React.FC = () => {
     }
     // Global views (can be accessed with or without an active project)
     if (currentMainView === 'indicator_library') {
-      return <IndicatorLibraryView allIndicators={indicators} allProjects={projects} />;
+      return isPortfolioLoading ? (
+        <div className="p-12 text-center bg-white rounded-lg border border-neutral-200 m-6">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-2" />
+          <p className="text-xs text-neutral-500">Loading organisation indicator library...</p>
+        </div>
+      ) : (
+        <IndicatorLibraryView allIndicators={portfolioIndicators} allProjects={projects} />
+      );
     }
     if (currentMainView === 'multi_project_dashboard') {
-      return <MultiProjectDashboardView projects={projects} indicators={indicators} dataPoints={dataPoints} onSelectProject={handleSelectProject} />;
+      return isPortfolioLoading ? (
+        <div className="p-12 text-center bg-white rounded-lg border border-neutral-200 m-6">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-2" />
+          <p className="text-xs text-neutral-500">Loading organisation portfolio indicators...</p>
+        </div>
+      ) : (
+        <MultiProjectDashboardView projects={projects} indicators={portfolioIndicators} dataPoints={portfolioDataPoints} onSelectProject={handleSelectProject} />
+      );
     }
     if (currentMainView === 'evaluation_management') {
       return <EvaluationManagementView activeProject={activeProject} />;
@@ -1057,14 +1542,25 @@ const App: React.FC = () => {
     // Default: If no active project and no global view, show HomeScreen
     if (!activeProject) {
       return (
-        <HomeScreen 
-          projects={projects}
-          onSelectProject={handleSelectProject}
-          onCreateNewProject={() => handleOpenModal('CREATE_PROJECT')}
-          onEditProject={(project) => handleOpenModal('EDIT_PROJECT_DETAILS', project)}
-          onDeleteProject={handleDeleteProject}
-          onLoadFrameworkTemplate={handleLoadFrameworkTemplate}
-        />
+        <div>
+          <HomeScreen 
+            projects={projects}
+            onSelectProject={handleSelectProject}
+            onCreateNewProject={() => handleOpenModal('CREATE_PROJECT')}
+            onEditProject={(project) => handleOpenModal('EDIT_PROJECT_DETAILS', project)}
+            onDeleteProject={handleDeleteProject}
+            onLoadFrameworkTemplate={handleLoadFrameworkTemplate}
+          />
+          {projectsMeta.hasMore && (
+            <div className="flex justify-center pb-8">
+              <Button variant="secondary" onClick={handleLoadMoreProjects} disabled={projectsMeta.isLoadingMore}>
+                {projectsMeta.isLoadingMore
+                  ? 'Loading more projects...'
+                  : `Load More Projects (${projects.length} of ${projectsMeta.totalCount})`}
+              </Button>
+            </div>
+          )}
+        </div>
       );
     }
     
@@ -1075,8 +1571,21 @@ const App: React.FC = () => {
           <ProjectHeader project={activeProject} onEditProject={() => handleOpenModal('EDIT_PROJECT_DETAILS', activeProject)} />
         </header>
         <main className="mt-6">
-          <div className="flex justify-between items-center mb-6">
+          <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
             <h2 className="text-2xl font-semibold text-neutral-700">Project Indicators for: <span className="text-primary">{activeProject.name}</span></h2>
+            {dataPointsMeta.totalCount > 0 && (
+              <div className="flex items-center gap-2 text-xs text-neutral-600 bg-white px-3 py-1.5 rounded-lg border border-neutral-200">
+                <span>
+                  Loaded <strong>{dataPoints.length.toLocaleString()}</strong> of{' '}
+                  <strong>{dataPointsMeta.totalCount.toLocaleString()}</strong> observations
+                </span>
+                {dataPointsMeta.hasMore && (
+                  <Button size="sm" variant="secondary" onClick={handleLoadMoreDataPoints} disabled={dataPointsMeta.isLoadingMore}>
+                    {dataPointsMeta.isLoadingMore ? 'Loading...' : 'Load Next 200'}
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
           {projectIndicators.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -1095,16 +1604,22 @@ const App: React.FC = () => {
             <div className="text-center py-10 bg-white rounded-lg shadow">
               <BriefcaseIcon className="mx-auto h-12 w-12 text-neutral-400" />
               <h3 className="mt-2 text-sm font-medium text-neutral-900">No indicators for this project</h3>
-              <p className="mt-1 text-sm text-neutral-500">Get started by adding an indicator using the "Add Indicator" button in the "Project Space" tab.</p>
-              <div className="mt-6">
-                <Button 
-                  onClick={() => handleOpenModal('ADD_INDICATOR')}
-                  leftIcon={<PlusIcon />}
-                  disabled={!activeProject} 
-                >
-                  Add Indicator
-                </Button>
-              </div>
+              <p className="mt-1 text-sm text-neutral-500">
+                {canManageIndicators
+                  ? 'Get started by adding an indicator using the "Add Indicator" button in the "Project Space" tab.'
+                  : 'No indicators have been configured for this project yet.'}
+              </p>
+              {canManageIndicators && (
+                <div className="mt-6">
+                  <Button 
+                    onClick={() => handleOpenModal('ADD_INDICATOR')}
+                    leftIcon={<PlusIcon />}
+                    disabled={!activeProject} 
+                  >
+                    Add Indicator
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </main>
@@ -1126,11 +1641,13 @@ const App: React.FC = () => {
             <span className="text-neutral-500">|</span>
             <div className="flex items-center gap-1.5">
               <span className="text-neutral-400 font-medium">Organisation:</span>
-              {currentUser && !currentUser.organisationId && !currentOrganisation ? (
+              {!currentUser ? (
+                <span className="text-neutral-400 italic">Not Signed In</span>
+              ) : !currentUser.organisationId && !currentOrganisation ? (
                 <span className="font-medium text-amber-300 bg-amber-950/80 px-2 py-0.5 rounded border border-amber-800" title="Account created, pending admin assignment to an institutional tenant">
                   Unassigned (Awaiting Assignment)
                 </span>
-              ) : currentUser?.role === 'platform_admin' ? (
+              ) : currentUser.role === 'platform_admin' ? (
                 organisations.length > 0 ? (
                   <select
                     value={activeOrgId}
@@ -1146,7 +1663,7 @@ const App: React.FC = () => {
                 )
               ) : (
                 <span className="font-semibold text-neutral-200 bg-neutral-800 px-2 py-0.5 rounded border border-neutral-700">
-                  {currentOrganisation?.name || (organisations.find(o => o.id === activeOrgId)?.name) || (currentUser ? 'Oak Foundation' : 'Guest Workspace')}
+                  {currentOrganisation?.name || organisations.find(o => o.id === currentUser.organisationId)?.name || 'Loading organisation...'}
                 </span>
               )}
             </div>
@@ -1199,7 +1716,7 @@ const App: React.FC = () => {
             </div>
           ) : (
             <div className="flex items-center gap-2">
-              <span className="text-neutral-400 text-xs">Guest Mode</span>
+              <span className="text-neutral-400 text-xs">Not Signed In</span>
               <button
                 onClick={() => setIsAuthModalOpen(true)}
                 className="bg-primary hover:bg-primary-600 text-white px-2.5 py-0.5 rounded text-xs font-semibold cursor-pointer shadow-xs transition-colors"
@@ -1217,18 +1734,15 @@ const App: React.FC = () => {
           <div className="flex-1 pr-4 space-y-1.5">
             <p className="font-bold text-sky-900 flex items-center gap-2">
               <span className={`w-2 h-2 rounded-full ${dbHealth?.writeAllowed ? 'bg-emerald-500' : 'bg-amber-500'}`}></span>
-              Supabase PostgreSQL Backend: {dbHealth?.writeAllowed ? 'Read & Write Active' : 'Read Active (Writes Restricted by RLS)'}
+              Supabase PostgreSQL Backend: {dbHealth?.writeAllowed ? 'Read & Write Active' : 'Read Active (RLS Enforced)'}
             </p>
             <p className="text-sky-800">
               Project Endpoint: <code className="bg-sky-100 text-sky-900 px-1 py-0.5 rounded font-mono">https://xojheaczfnlsszghykej.supabase.co</code>
             </p>
             {dbHealth?.rlsNotice && (
               <div className="p-2.5 bg-amber-50 border border-amber-300 rounded text-amber-900 text-xs">
-                <span className="font-bold block mb-1">Row-Level Security (RLS) Write Access Notice:</span>
+                <span className="font-bold block mb-1">Row-Level Security (RLS) Notice:</span>
                 {dbHealth.rlsNotice}
-                <div className="mt-1 text-neutral-600">
-                  Script provided in workspace: <code>fix_rls_policies.sql</code>
-                </div>
               </div>
             )}
             <p className="text-sky-700">
@@ -1244,11 +1758,13 @@ const App: React.FC = () => {
         </div>
       )}
 
-      <RibbonBar
-        tabs={currentRibbonTabs}
-        activeTabId={activeAppScreenTab}
-        onTabSelect={handleTabSelect}
-      />
+      {currentUser && currentUser.organisationId && (
+        <RibbonBar
+          tabs={currentRibbonTabs}
+          activeTabId={activeAppScreenTab}
+          onTabSelect={handleTabSelect}
+        />
+      )}
       
       <div className="flex-grow overflow-y-auto">
         {isLoading && modalState.type === null && (

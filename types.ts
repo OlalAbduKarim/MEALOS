@@ -76,6 +76,7 @@ export interface Indicator {
 export interface DataPoint {
   id: string; // auto-generated
   indicatorId: string;
+  projectId?: string;
   actualValue: number | string;
   collectionDate: string;
   notes?: string;
@@ -88,6 +89,14 @@ export interface DataPoint {
   disaggregatedValues?: Record<string, number>;
   syncStatus?: 'synced' | 'queued' | 'sync_failed';
   offlineCreated?: boolean;
+}
+
+export interface PaginatedResult<T> {
+  items: T[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
 }
 
 export interface SuccessStory {

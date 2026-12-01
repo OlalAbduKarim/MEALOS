@@ -23,11 +23,20 @@ export const FormSubmissionsView: React.FC<FormSubmissionsViewProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [page, setPage] = useState<number>(1);
+  const pageSize = 25;
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const [hasMore, setHasMore] = useState<boolean>(false);
+
   const [selectedSub, setSelectedSub] = useState<FormSubmission | null>(null);
   const [reviewNote, setReviewNote] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+
+  useEffect(() => {
+    setPage(1);
+  }, [activeProject?.id, statusFilter]);
 
   const loadData = useCallback(async () => {
     if (!activeProject?.id) return;
@@ -35,14 +44,21 @@ export const FormSubmissionsView: React.FC<FormSubmissionsViewProps> = ({
     setLoadError(null);
     try {
       const [subsRes, formsRes] = await Promise.all([
-        mealApiClient.getFormSubmissions(activeProject.id),
+        mealApiClient.getFormSubmissionsPage({
+          projectId: activeProject.id,
+          status: statusFilter,
+          page,
+          pageSize
+        }),
         mealApiClient.getCollectionForms(activeProject.id)
       ]);
 
       if (subsRes.error) {
         setLoadError(`Database query error: ${subsRes.error}`);
-      } else {
-        setSubmissions(subsRes.data || []);
+      } else if (subsRes.data) {
+        setSubmissions(subsRes.data.items);
+        setTotalCount(subsRes.data.totalCount);
+        setHasMore(subsRes.data.hasMore);
       }
 
       if (formsRes.data) {
@@ -53,7 +69,7 @@ export const FormSubmissionsView: React.FC<FormSubmissionsViewProps> = ({
     } finally {
       setIsLoading(false);
     }
-  }, [activeProject?.id]);
+  }, [activeProject?.id, statusFilter, page]);
 
   useEffect(() => {
     loadData();
@@ -149,10 +165,8 @@ export const FormSubmissionsView: React.FC<FormSubmissionsViewProps> = ({
     }
   };
 
-  const filtered = submissions.filter(s => {
-    if (statusFilter !== 'all' && s.status !== statusFilter) return false;
-    return true;
-  });
+  const filtered = submissions;
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
 
   if (!activeProject) {
     return (
@@ -284,6 +298,32 @@ export const FormSubmissionsView: React.FC<FormSubmissionsViewProps> = ({
               </tbody>
             </table>
           </div>
+          {totalCount > 0 && (
+            <div className="px-4 py-3 bg-neutral-50 border-t border-neutral-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-neutral-600">
+              <span>
+                Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, totalCount)} of{' '}
+                <strong>{totalCount.toLocaleString()}</strong> submissions (Page {page} of {totalPages})
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setPage(p => Math.max(1, p - 1))}
+                  disabled={page <= 1 || isLoading}
+                >
+                  Previous
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setPage(p => p + 1)}
+                  disabled={!hasMore || isLoading}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
