@@ -6,18 +6,22 @@ import { DocumentReportIcon, DownloadIcon, PlusIcon } from '../../constants';
 import { mealApiClient } from '../../services/apiClient';
 import { accessControl } from '../../services/authService';
 import { calculateIndicatorMetrics } from '../../utils/mneUtils';
+import { recordDocumentVersion } from '../../services/versionService';
+import DocumentVersionHistoryDrawer from '../ui/DocumentVersionHistoryDrawer';
 
 interface ReportGeneratorViewProps {
   activeProject: Project | null;
   projectIndicators: Indicator[];
   allDataPoints: DataPoint[];
   successStories?: SuccessStory[];
+  onOpenPdfStudio?: () => void;
 }
 
 export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
   activeProject,
   projectIndicators = [],
-  allDataPoints = []
+  allDataPoints = [],
+  onOpenPdfStudio
 }) => {
   const [reports, setReports] = useState<MealReport[]>([]);
   const [activeReport, setActiveReport] = useState<MealReport | null>(null);
@@ -31,7 +35,9 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
   const [repType, setRepType] = useState<MealReport['reportType']>('quarterly');
   const [periodStr, setPeriodStr] = useState(`${new Date().getFullYear()}-Q1`);
   const [execSummary, setExecSummary] = useState('');
+  const [confidentialityLabel, setConfidentialityLabel] = useState<string>('INTERNAL USE ONLY');
   const [modalError, setModalError] = useState<string | null>(null);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
 
   const canPublish = accessControl.canPublishReport();
 
@@ -100,7 +106,8 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
       findings: 'Compiled from verified project indicator tracking data in Supabase.',
       status: 'approved',
       approvedBy: currentUser.name || 'MEAL Lead',
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      confidentialityLabel
     };
 
     try {
@@ -109,6 +116,15 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
         setModalError(res.error || 'Failed to save report snapshot to Supabase.');
         return;
       }
+
+      await recordDocumentVersion({
+        organisationId: activeProject.organisationId,
+        projectId: activeProject.id,
+        entityType: 'meal_report',
+        entityId: newReport.id,
+        changeSummary: `Generated report snapshot "${newReport.title}" (${newReport.reportingPeriod})`,
+        snapshotData: newReport
+      });
 
       await mealApiClient.logAudit({
         organisationId: activeProject.organisationId,
@@ -196,9 +212,12 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {activeReport && (
             <>
+              <Button size="sm" variant="secondary" onClick={() => setIsHistoryOpen(true)}>
+                Version History
+              </Button>
               <Button size="sm" variant="secondary" onClick={handleDownloadCsv} leftIcon={<DownloadIcon className="w-4 h-4" />}>
                 Export CSV Data
               </Button>
@@ -206,6 +225,11 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
                 Print / Save PDF
               </Button>
             </>
+          )}
+          {onOpenPdfStudio && (
+            <Button size="sm" variant="secondary" onClick={onOpenPdfStudio} leftIcon={<DocumentReportIcon className="w-4 h-4" />}>
+              PDF Export Studio
+            </Button>
           )}
           {canPublish && (
             <Button size="sm" onClick={() => { setModalError(null); setIsGenerating(true); }} leftIcon={<PlusIcon />}>
@@ -259,6 +283,11 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
                     <p className="text-xs text-neutral-500 font-medium">Project: {activeProject.name}</p>
                   </div>
                   <div className="text-right text-xs text-neutral-500">
+                    <div>
+                      <span className="inline-block px-2 py-0.5 mb-1 border border-neutral-300 bg-neutral-100 text-neutral-700 font-semibold text-[10px] uppercase tracking-wider">
+                        {activeReport.confidentialityLabel || 'INTERNAL USE ONLY'}
+                      </span>
+                    </div>
                     <div><strong>Period:</strong> {activeReport.reportingPeriod}</div>
                     <div><strong>Status:</strong> <span className="uppercase text-emerald-700 font-bold">{activeReport.status}</span></div>
                     <div><strong>Approved By:</strong> {activeReport.approvedBy || 'Verified'}</div>
@@ -395,6 +424,20 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
             </div>
 
             <div>
+              <label className="block text-xs font-semibold text-neutral-700 mb-1">Confidentiality Classification</label>
+              <select
+                className="w-full px-3 py-2 border border-neutral-300 rounded text-xs bg-white"
+                value={confidentialityLabel}
+                onChange={(e) => setConfidentialityLabel(e.target.value)}
+              >
+                <option value="INTERNAL USE ONLY">INTERNAL USE ONLY</option>
+                <option value="CONFIDENTIAL — DONOR & PARTNER">CONFIDENTIAL — DONOR & PARTNER</option>
+                <option value="PUBLIC / EXTERNAL BRIEF">PUBLIC / EXTERNAL BRIEF</option>
+                <option value="RESTRICTED — SAFEGUARDING">RESTRICTED — SAFEGUARDING</option>
+              </select>
+            </div>
+
+            <div>
               <label className="block text-xs font-semibold text-neutral-700 mb-1">Executive Summary Narrative</label>
               <textarea
                 rows={3}
@@ -413,6 +456,31 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {activeReport && (
+        <DocumentVersionHistoryDrawer
+          isOpen={isHistoryOpen}
+          onClose={() => setIsHistoryOpen(false)}
+          entityType="meal_report"
+          entityId={activeReport.id}
+          entityTitle={activeReport.title}
+          currentLiveSnapshot={activeReport}
+          canRestore={canPublish}
+          onRestoreSnapshot={async (snap) => {
+            const restored: MealReport = {
+              ...snap,
+              id: activeReport.id,
+              projectId: activeProject.id
+            } as MealReport;
+            const res = await mealApiClient.saveMealReport(restored);
+            if (res.success) {
+              await loadReports();
+              setActiveReport(restored);
+            }
+            return res.success;
+          }}
+        />
       )}
     </div>
   );

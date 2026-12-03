@@ -5,6 +5,7 @@ import Button from '../ui/Button';
 import { ClipboardListIcon } from '../../constants';
 import { mealApiClient } from '../../services/apiClient';
 import { accessControl } from '../../services/authService';
+import { koboClient } from '../../services/koboClient';
 
 interface FormSubmissionsViewProps {
   activeProject: Project | null;
@@ -124,13 +125,16 @@ export const FormSubmissionsView: React.FC<FormSubmissionsViewProps> = ({
 
               await onAddDataPoint({
                 indicatorId: field.mappedIndicatorId,
+                projectId: activeProject?.id,
                 actualValue: actualVal,
                 collectionDate: (sub.submissionDate || new Date().toISOString()).split('T')[0],
                 notes: `Auto-verified from Form Submission #${sub.id} (${parentForm.title}). Review: ${reviewNote || 'Approved'}`,
                 verificationStatus: 'verified',
                 verifiedBy: currentUser.name || 'MEAL Reviewer',
                 submissionId: sub.id,
-                tags: { source: 'digital_form', enumerator: sub.enumeratorName }
+                koboSubmissionId: sub.externalSubmissionId,
+                sourceType: sub.externalSource === 'kobo' ? 'kobo' : 'native_form',
+                tags: { source: sub.externalSource || 'digital_form', enumerator: sub.enumeratorName }
               });
             }
           }
@@ -160,6 +164,39 @@ export const FormSubmissionsView: React.FC<FormSubmissionsViewProps> = ({
       }, 1000);
     } catch (e: any) {
       setActionError(e.message || 'An error occurred during submission verification.');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleResolveConflict = async (
+    sub: FormSubmission,
+    resolution: 'accept_upstream' | 'keep_local'
+  ) => {
+    setActionError(null);
+    setActionSuccess(null);
+    setIsProcessing(true);
+    try {
+      const res = await koboClient.resolveSubmissionConflict({
+        submissionId: sub.id,
+        resolution
+      });
+      if (!res.success) {
+        setActionError(res.error || 'Failed to resolve KoboToolbox conflict.');
+        return;
+      }
+      setActionSuccess(
+        resolution === 'accept_upstream'
+          ? 'Upstream Kobo payload accepted and submission placed under review.'
+          : 'Local submission retained and sync conflict marked resolved.'
+      );
+      await loadData();
+      setTimeout(() => {
+        setSelectedSub(null);
+        setActionSuccess(null);
+      }, 1000);
+    } catch (e: any) {
+      setActionError(e?.message || 'Conflict resolution failed.');
     } finally {
       setIsProcessing(false);
     }
@@ -258,11 +295,35 @@ export const FormSubmissionsView: React.FC<FormSubmissionsViewProps> = ({
                     returned: 'bg-rose-100 text-rose-800',
                     draft: 'bg-neutral-100 text-neutral-600'
                   };
+                  const hasConflict =
+                    sub.syncConflictStatus === 'upstream_modified' ||
+                    sub.syncConflictStatus === 'upstream_deleted';
 
                   return (
-                    <tr key={sub.id} className="hover:bg-neutral-50 transition">
+                    <tr key={sub.id} className={`hover:bg-neutral-50 transition ${hasConflict ? 'bg-amber-50/40' : ''}`}>
                       <td className="py-3 px-4 font-mono text-xs font-semibold text-neutral-800">
-                        {sub.id.substring(0, 16)}
+                        <div>{sub.id.substring(0, 16)}</div>
+                        <div className="flex flex-wrap items-center gap-1 mt-1 font-sans">
+                          {sub.externalSource === 'kobo' ? (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-semibold">
+                              KoboCollect {sub.externalSubmissionId ? `#${sub.externalSubmissionId}` : ''}
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-600 text-[10px] font-medium">
+                              Native
+                            </span>
+                          )}
+                          {sub.syncConflictStatus === 'upstream_modified' && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                              Upstream Edited
+                            </span>
+                          )}
+                          {sub.syncConflictStatus === 'upstream_deleted' && (
+                            <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-bold">
+                              Deleted Upstream
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-4 font-medium text-neutral-800">
                         {form?.title || 'Unknown Form'}
@@ -289,7 +350,7 @@ export const FormSubmissionsView: React.FC<FormSubmissionsViewProps> = ({
                             setActionSuccess(null);
                           }}
                         >
-                          Inspect & Verify
+                          {hasConflict ? 'Resolve & Verify' : 'Inspect & Verify'}
                         </Button>
                       </td>
                     </tr>
@@ -360,8 +421,10 @@ export const FormSubmissionsView: React.FC<FormSubmissionsViewProps> = ({
               {/* Metadata strip */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-neutral-50 p-3 rounded-lg border border-neutral-200 text-xs">
                 <div>
-                  <span className="text-neutral-400 block">Enumerator:</span>
-                  <strong className="text-neutral-700">{selectedSub.enumeratorName}</strong>
+                  <span className="text-neutral-400 block">Enumerator / Source:</span>
+                  <strong className="text-neutral-700">
+                    {selectedSub.enumeratorName} ({selectedSub.externalSource === 'kobo' ? `Kobo #${selectedSub.externalSubmissionId || 'sync'}` : 'Native'})
+                  </strong>
                 </div>
                 <div>
                   <span className="text-neutral-400 block">Submitted:</span>
@@ -378,6 +441,39 @@ export const FormSubmissionsView: React.FC<FormSubmissionsViewProps> = ({
                   </strong>
                 </div>
               </div>
+
+              {(selectedSub.syncConflictStatus === 'upstream_modified' ||
+                selectedSub.syncConflictStatus === 'upstream_deleted') && (
+                <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-lg space-y-2 text-xs">
+                  <div className="font-bold text-amber-900">
+                    KoboToolbox Upstream Conflict Detected ({selectedSub.syncConflictStatus.replace('_', ' ')})
+                  </div>
+                  <p className="text-amber-800">
+                    {selectedSub.syncConflictStatus === 'upstream_modified'
+                      ? 'This submission was edited on KoboToolbox after its initial sync. Choose whether to adopt the upstream payload (places record back Under Review) or keep the existing local record.'
+                      : 'This submission no longer appears on the remote KoboToolbox server. You may keep the local MEAL audit record and mark the conflict resolved.'}
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {selectedSub.syncConflictStatus === 'upstream_modified' && (
+                      <Button
+                        size="sm"
+                        onClick={() => handleResolveConflict(selectedSub, 'accept_upstream')}
+                        disabled={isProcessing}
+                      >
+                        Accept Upstream Payload
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => handleResolveConflict(selectedSub, 'keep_local')}
+                      disabled={isProcessing}
+                    >
+                      Keep Local Record &amp; Mark Resolved
+                    </Button>
+                  </div>
+                </div>
+              )}
 
               {/* Submitted Answers */}
               <div>

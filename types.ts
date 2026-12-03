@@ -71,6 +71,12 @@ export interface Indicator {
   targetPeriod?: 'monthly' | 'quarterly' | 'annual' | 'cumulative' | 'life_of_project';
 
   statusThresholds?: StatusThresholds;
+
+  // V2 Relational & PIRS Metadata
+  objectiveId?: string;
+  frameworkLevel?: 'goal' | 'impact' | 'outcome' | 'output' | 'activity';
+  collectionMethod?: string;
+  pirsMetadata?: Record<string, any>;
 }
 
 export interface DataPoint {
@@ -84,6 +90,8 @@ export interface DataPoint {
   verificationStatus?: 'draft' | 'under_review' | 'verified' | 'rejected';
   verifiedBy?: string;
   submissionId?: string;
+  koboSubmissionId?: string;
+  sourceType?: 'manual' | 'native_form' | 'kobo' | 'import' | 'offline_sync';
   numerator?: number;
   denominator?: number;
   disaggregatedValues?: Record<string, number>;
@@ -158,6 +166,7 @@ export interface Option {
 // Ribbon Types
 export type RibbonTabId = 
   | 'home' 
+  | 'meal_workspace'
   | 'project_home'
   | 'frameworks' 
   | 'data_management' 
@@ -168,6 +177,11 @@ export type RibbonTabId =
 
 export type FeatureViewType =
   | 'indicator_dashboard' 
+  | 'meal_workspace'
+  | 'programme_flow_map'
+  | 'pdf_studio'
+  | 'meal_activity_tracker'
+  | 'kobo_integration'
   | 'logframe_designer'
   | 'toc_designer'
   | 'results_framework_designer'
@@ -372,6 +386,14 @@ export interface FormField {
   minValue?: number;
   maxValue?: number;
   mappedIndicatorId?: string; // Links this field directly to an indicator
+  // XLSForm / KoboToolbox Extended Metadata
+  groupName?: string;
+  relevant?: string;
+  constraintExpr?: string;
+  constraintMessage?: string;
+  choiceListName?: string;
+  translations?: Record<string, string>;
+  koboQuestionName?: string;
 }
 
 export interface CollectionForm {
@@ -385,6 +407,7 @@ export interface CollectionForm {
   createdAt: string;
   publishedAt?: string;
   targetSubmissions?: number;
+  updatedAt?: string;
 }
 
 export interface FormSubmission {
@@ -400,6 +423,13 @@ export interface FormSubmission {
   reviewerName?: string;
   approvedAt?: string;
   gpsLocation?: { latitude: number; longitude: number; accuracy?: number };
+  // External Integration & Deduplication Metadata
+  externalSource?: 'native' | 'kobo';
+  externalSubmissionId?: string;
+  externalVersionId?: string;
+  rawPayload?: Record<string, any>;
+  syncConflictStatus?: 'none' | 'upstream_modified' | 'upstream_deleted' | 'resolved';
+  externalModifiedAt?: string;
 }
 
 export interface DataQualityIssue {
@@ -485,6 +515,8 @@ export interface MealReport {
   status: 'draft' | 'approved';
   approvedBy?: string;
   createdAt: string;
+  confidentialityLabel?: string;
+  evaluationIds?: string[];
 }
 
 export interface AuditLog {
@@ -512,3 +544,226 @@ export interface GeoSite {
   indicatorsMeasured: string[];
 }
 
+// ==================== V2 WORKSPACE, TRACKER, VERSIONING & KOBOTOOLBOX MODELS ====================
+
+export type ObjectiveLevel = 'goal' | 'impact' | 'outcome' | 'output' | 'activity';
+
+export interface ProjectObjective {
+  id: string;
+  projectId: string;
+  parentObjectiveId?: string;
+  level: ObjectiveLevel;
+  code?: string;
+  title: string;
+  description: string;
+  responsibleUser?: string;
+  orderIndex: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface FormQuestionIndicatorLink {
+  id: string;
+  projectId: string;
+  formId: string;
+  questionId: string;
+  questionName: string;
+  questionLabel: string;
+  indicatorId: string;
+  aggregationRule?: string;
+  createdAt?: string;
+}
+
+export type MealActivityType = 'monitoring' | 'data_collection' | 'dqa' | 'evaluation' | 'reporting' | 'learning';
+export type MealActivityPriority = 'Low' | 'Medium' | 'High' | 'Critical';
+export type MealActivityStatus = 'Not started' | 'In progress' | 'Completed' | 'Delayed' | 'Cancelled';
+
+export interface MealActivity {
+  id: string;
+  organisationId: string;
+  projectId: string;
+  indicatorId?: string;
+  evaluationId?: string;
+  objectiveId?: string;
+  title: string;
+  description: string;
+  activityType: MealActivityType;
+  assignedToId?: string;
+  assignedToName: string;
+  startDate: string;
+  dueDate: string;
+  priority: MealActivityPriority;
+  status: MealActivityStatus;
+  completionNotes?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type DocumentVersionEntityType =
+  | 'theory_of_change'
+  | 'logical_framework'
+  | 'results_chain'
+  | 'indicator'
+  | 'collection_form'
+  | 'evaluation'
+  | 'meal_report';
+
+export interface DocumentVersion {
+  id: string;
+  organisationId: string;
+  projectId?: string;
+  entityType: DocumentVersionEntityType;
+  entityId: string;
+  versionNumber: number;
+  authorId: string;
+  authorName: string;
+  changeSummary: string;
+  snapshotData: Record<string, any>;
+  restoredFromVersionId?: string;
+  createdAt: string;
+}
+
+export interface DataQualityAssessmentRecord {
+  id: string;
+  projectId: string;
+  indicatorId?: string;
+  dataPointId?: string;
+  submissionId?: string;
+  checkType: string;
+  severity: 'warning' | 'error';
+  status: 'flagged' | 'corrected' | 'approved' | 'dismissed';
+  findings: string;
+  resolutionNotes?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt?: string;
+}
+
+export type KoboServerType = 'global' | 'eu' | 'custom';
+
+export interface KoboServerCapabilities {
+  supportsApiV2: boolean;
+  supportsProjectCreation: boolean;
+  supportsXlsFormExport: boolean;
+  supportsRestServices: boolean;
+  supportsSubmissionsPagination: boolean;
+  detectedServerLabel?: string;
+}
+
+export interface KoboConnection {
+  id: string;
+  organisationId: string;
+  serverUrl: string;
+  serverType: KoboServerType;
+  accountUsername?: string;
+  capabilities: KoboServerCapabilities;
+  status: 'connected' | 'error' | 'disconnected';
+  lastTestedAt?: string;
+  lastError?: string;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface KoboProjectLink {
+  id: string;
+  organisationId: string;
+  connectionId: string;
+  projectId: string;
+  koboAssetUid: string;
+  koboProjectName: string;
+  deploymentStatus: 'draft' | 'deployed' | 'archived' | string;
+  deployedVersionId?: string;
+  koboOwner?: string;
+  lastSyncedAt?: string;
+  metadata?: Record<string, any>;
+  createdAt?: string;
+}
+
+export interface KoboFormLink {
+  id: string;
+  organisationId: string;
+  projectId: string;
+  formId: string;
+  connectionId: string;
+  koboAssetUid: string;
+  koboVersionId?: string;
+  deployedVersionNumber: number;
+  deploymentStatus: 'draft' | 'deployed' | 'archived' | string;
+  enketoUrl?: string;
+  kobocollectServerUrl?: string;
+  syncEnabled: boolean;
+  autoSyncIntervalMinutes: number;
+  webhookUid?: string;
+  lastSubmissionSyncAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface KoboSyncLog {
+  id: string;
+  organisationId: string;
+  projectId: string;
+  formLinkId?: string;
+  syncMode: 'manual' | 'scheduled' | 'webhook';
+  status: 'success' | 'partial' | 'failed';
+  recordsFetched: number;
+  recordsInserted: number;
+  recordsSkippedDuplicate: number;
+  conflictsDetected: number;
+  httpStatus?: number;
+  errorMessage?: string;
+  startedAt: string;
+  completedAt?: string;
+}
+
+export interface WorkspaceOverviewMetrics {
+  activeProjects: number;
+  totalProjects: number;
+  totalIndicators: number;
+  totalForms: number;
+  totalSubmissions: number;
+  totalEvaluations: number;
+  totalReports: number;
+  pendingApprovals: number;
+  overdueActivities: number;
+}
+
+export type PdfExportOptionType =
+  | 'complete_project_dossier'
+  | 'selected_project_documents'
+  | 'theory_of_change'
+  | 'logical_framework'
+  | 'results_chain'
+  | 'indicator_reference_sheets'
+  | 'evaluation_reports'
+  | 'data_quality_reports'
+  | 'performance_reports'
+  | 'organisation_meal_overview';
+
+export interface PdfExportConfig {
+  exportType: PdfExportOptionType;
+  organisationId: string;
+  projectId?: string;
+  selectedSections?: Array<
+    | 'overview'
+    | 'objectives'
+    | 'toc'
+    | 'logframe'
+    | 'results_chain'
+    | 'programme_flow'
+    | 'indicators_pirs'
+    | 'baselines_targets'
+    | 'forms_submissions'
+    | 'dqa'
+    | 'evaluations'
+    | 'risks'
+    | 'stories_lessons'
+    | 'reports'
+    | 'activities'
+  >;
+  orientation?: 'portrait' | 'landscape' | 'auto';
+  confidentialityLabel: 'INTERNAL USE ONLY' | 'CONFIDENTIAL — DONOR & PARTNER' | 'PUBLIC / EXTERNAL BRIEF' | 'RESTRICTED — SAFEGUARDING';
+  includeCharts?: boolean;
+  includeFlowDiagram?: boolean;
+}

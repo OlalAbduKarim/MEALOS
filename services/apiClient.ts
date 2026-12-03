@@ -9,18 +9,36 @@
 
 import { supabase, isSupabaseConfigured, testSupabaseConnection } from './supabaseClient';
 import {
-  Project, Indicator, DataPoint, CollectionForm, FormSubmission,
+  Project, Indicator, DataPoint, CollectionForm, FormField, FormSubmission,
   RiskItem, AccountabilityComplaint, Evaluation, MealReport,
   AuditLog, GeoSite, SuccessStory, LessonLearned, UserProfile, UserRole,
   TheoryOfChangeFramework, LogFrameFramework, ResultsChainFramework, Organisation,
-  PaginatedResult
+  PaginatedResult, IndicatorDataType,
+  ProjectObjective, FormQuestionIndicatorLink, MealActivity,
+  DocumentVersion, DocumentVersionEntityType, DataQualityAssessmentRecord,
+  KoboConnection, KoboProjectLink, KoboFormLink, KoboSyncLog, WorkspaceOverviewMetrics
 } from '../types';
+import { normalizeIndicatorDataType, parsePersistedStatusThresholds, resolveStatusThresholds } from '../utils/mneUtils';
 
 export interface ApiResponse<T> {
   success: boolean;
   data?: T;
   error?: string;
   source?: 'supabase';
+}
+
+export function isMissingColumnError(error: any): boolean {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = String(error.message || '').toLowerCase();
+  return code === 'PGRST204' || code === '42703' || (msg.includes('column') && (msg.includes('does not exist') || msg.includes('schema cache')));
+}
+
+export function isMissingTableError(error: any): boolean {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = String(error.message || '').toLowerCase();
+  return code === 'PGRST205' || code === '42P01' || (msg.includes('relation') && msg.includes('does not exist')) || msg.includes('could not find the table');
 }
 
 class MealApiClient {
@@ -104,6 +122,7 @@ class MealApiClient {
           currency: d.currency || 'USD ($)',
           dateFormat: d.date_format || 'YYYY-MM-DD',
           createdAt: d.created_at,
+          logoUrl: d.logo_url || undefined,
           isDemo: Boolean(d.is_demo)
         }));
         this.setCache(cacheKey, mapped);
@@ -143,6 +162,7 @@ class MealApiClient {
           currency: data.currency || 'USD ($)',
           dateFormat: data.date_format || 'YYYY-MM-DD',
           createdAt: data.created_at,
+          logoUrl: data.logo_url || undefined,
           isDemo: Boolean(data.is_demo)
         };
         this.setCache(cacheKey, org);
@@ -160,7 +180,7 @@ class MealApiClient {
       return { success: false, error: 'Supabase client is not configured.' };
     }
     try {
-      const row = {
+      const baseRow = {
         id: org.id,
         name: org.name,
         code: org.code,
@@ -170,7 +190,15 @@ class MealApiClient {
         date_format: org.dateFormat || 'YYYY-MM-DD',
         is_demo: Boolean(org.isDemo)
       };
-      const { error } = await supabase.from('organisations').upsert(row);
+      const extendedRow = {
+        ...baseRow,
+        logo_url: org.logoUrl || null
+      };
+      let { error } = await supabase.from('organisations').upsert(extendedRow);
+      if (error && isMissingColumnError(error)) {
+        const retry = await supabase.from('organisations').upsert(baseRow);
+        error = retry.error;
+      }
       if (error) {
         console.error('[ApiClient] Supabase save organisation error:', error.message);
         return { success: false, error: error.message };
@@ -179,6 +207,35 @@ class MealApiClient {
     } catch (e: any) {
       console.error('[ApiClient] Supabase save organisation failed:', e);
       return { success: false, error: e.message || 'Failed to save organisation.' };
+    }
+  }
+
+  async uploadOrganisationLogo(organisationId: string, file: File): Promise<ApiResponse<string>> {
+    if (!supabase) {
+      return { success: false, error: 'Supabase client is not configured.' };
+    }
+    try {
+      const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '') || 'png';
+      const path = `${organisationId}/logo_${Date.now()}.${ext}`;
+      const { error: uploadError } = await supabase.storage
+        .from('meal-assets')
+        .upload(path, file, { upsert: true, contentType: file.type || 'image/png' });
+
+      if (uploadError) {
+        return { success: false, error: uploadError.message };
+      }
+
+      const { data: urlData } = supabase.storage.from('meal-assets').getPublicUrl(path);
+      const publicUrl = urlData?.publicUrl;
+      if (!publicUrl) {
+        return { success: false, error: 'Logo uploaded but public URL could not be resolved.' };
+      }
+
+      this.invalidateCache('org');
+      await supabase.from('organisations').update({ logo_url: publicUrl }).eq('id', organisationId);
+      return { success: true, data: publicUrl, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to upload organisation logo.' };
     }
   }
 
@@ -317,6 +374,29 @@ class MealApiClient {
 
   // ==================== INDICATORS ====================
   private mapIndicatorRow(d: any): Indicator {
+    const dataType = normalizeIndicatorDataType(d.data_type);
+    const parseOptNum = (v: any): number | undefined => {
+      if (v === null || v === undefined || v === '') return undefined;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : undefined;
+    };
+
+    let targetValue: number | string = d.target_value ?? 0;
+    if (dataType !== IndicatorDataType.Text && typeof targetValue !== 'number') {
+      const parsedTarget = Number(String(targetValue).replace(/,/g, ''));
+      if (String(targetValue).trim() !== '' && Number.isFinite(parsedTarget)) {
+        targetValue = parsedTarget;
+      }
+    }
+
+    let baselineValue: number | string | undefined = d.baseline_value ?? undefined;
+    if (baselineValue !== undefined && baselineValue !== null && typeof baselineValue !== 'number') {
+      const parsedBaseline = Number(String(baselineValue).replace(/,/g, ''));
+      if (String(baselineValue).trim() !== '' && Number.isFinite(parsedBaseline)) {
+        baselineValue = parsedBaseline;
+      }
+    }
+
     return {
       id: d.id,
       projectId: d.project_id,
@@ -324,18 +404,26 @@ class MealApiClient {
       name: d.name,
       description: d.description || '',
       unitOfMeasure: d.unit_of_measure,
-      dataType: d.data_type,
-      targetValue: d.target_value,
-      baselineValue: d.baseline_value,
+      dataType,
+      targetValue,
+      baselineValue,
       baselineDate: d.baseline_date,
-      directionality: d.directionality,
+      directionality: d.directionality || 'higher_is_better',
       sector: d.sector,
       frequency: d.frequency,
       responsibleOfficer: d.responsible_officer,
       calculationFormula: d.calculation_formula,
       aggregationType: d.aggregation_type,
+      minValue: parseOptNum(d.min_value),
+      maxValue: parseOptNum(d.max_value),
+      targetRangeMin: parseOptNum(d.target_range_min),
+      targetRangeMax: parseOptNum(d.target_range_max),
       targetPeriod: d.target_period,
-      statusThresholds: d.status_thresholds
+      statusThresholds: parsePersistedStatusThresholds(d.status_thresholds),
+      objectiveId: d.objective_id || undefined,
+      frameworkLevel: d.framework_level || undefined,
+      collectionMethod: d.collection_method || undefined,
+      pirsMetadata: d.pirs_metadata || undefined
     };
   }
 
@@ -428,16 +516,20 @@ class MealApiClient {
       return { success: false, error: 'Supabase client is not configured.' };
     }
     try {
-      const row = {
+      const parsedTarget = Number(String(indicator.targetValue ?? 0).replace(/,/g, ''));
+      const parsedBaseline = Number(String(indicator.baselineValue ?? 0).replace(/,/g, ''));
+      const persistedThresholds = parsePersistedStatusThresholds(indicator.statusThresholds);
+
+      const baseRow = {
         id: indicator.id,
         project_id: indicator.projectId,
         code: indicator.code || null,
         name: indicator.name,
         description: indicator.description || null,
         unit_of_measure: indicator.unitOfMeasure,
-        data_type: indicator.dataType,
-        target_value: Number(indicator.targetValue) || 0,
-        baseline_value: Number(indicator.baselineValue) || 0,
+        data_type: normalizeIndicatorDataType(indicator.dataType),
+        target_value: Number.isFinite(parsedTarget) ? parsedTarget : 0,
+        baseline_value: Number.isFinite(parsedBaseline) ? parsedBaseline : 0,
         baseline_date: indicator.baselineDate || null,
         directionality: indicator.directionality || 'higher_is_better',
         sector: indicator.sector || null,
@@ -446,14 +538,39 @@ class MealApiClient {
         calculation_formula: indicator.calculationFormula || null,
         aggregation_type: indicator.aggregationType || 'Sum',
         target_period: indicator.targetPeriod || 'cumulative',
-        status_thresholds: indicator.statusThresholds || null
+        status_thresholds: persistedThresholds || resolveStatusThresholds(indicator.statusThresholds)
       };
-      const { error } = await supabase.from('indicators').upsert(row);
+      const extendedRow = {
+        ...baseRow,
+        objective_id: indicator.objectiveId || null,
+        framework_level: indicator.frameworkLevel || null,
+        collection_method: indicator.collectionMethod || null,
+        pirs_metadata: indicator.pirsMetadata || {}
+      };
+      let { data: savedRow, error } = await supabase
+        .from('indicators')
+        .upsert(extendedRow)
+        .select('*')
+        .maybeSingle();
+      if (error && isMissingColumnError(error)) {
+        const retry = await supabase
+          .from('indicators')
+          .upsert(baseRow)
+          .select('*')
+          .maybeSingle();
+        savedRow = retry.data;
+        error = retry.error;
+      }
       if (error) {
         console.error('[ApiClient] Supabase save indicator error:', error.message);
         return { success: false, error: error.message };
       }
-      return { success: true, data: indicator, source: 'supabase' };
+      if (!savedRow) {
+        const msg = 'Indicator changes could not be verified in Supabase after saving. Please check database RLS policies.';
+        console.error('[ApiClient]', msg);
+        return { success: false, error: msg };
+      }
+      return { success: true, data: this.mapIndicatorRow(savedRow), source: 'supabase' };
     } catch (e: any) {
       console.error('[ApiClient] Supabase save indicator exception:', e);
       return { success: false, error: e.message || 'Failed to save indicator.' };
@@ -487,17 +604,35 @@ class MealApiClient {
       delete rawTags._textValue;
     }
 
+    const parseOptNum = (v: any): number | undefined => {
+      if (v === null || v === undefined || v === '') return undefined;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : undefined;
+    };
+
+    let resolvedActualValue: number | string = textActual !== undefined ? textActual : d.actual_value;
+    if (textActual === undefined && resolvedActualValue !== null && resolvedActualValue !== undefined && typeof resolvedActualValue !== 'number') {
+      const cleaned = String(resolvedActualValue).replace(/,/g, '').trim();
+      const parsed = Number(cleaned);
+      if (cleaned !== '' && Number.isFinite(parsed)) {
+        resolvedActualValue = parsed;
+      }
+    }
+
     return {
       id: d.id,
       indicatorId: d.indicator_id,
       projectId: d.project_id || undefined,
-      actualValue: textActual !== undefined ? textActual : d.actual_value,
+      actualValue: resolvedActualValue,
       collectionDate: d.collection_date,
       notes: d.notes,
-      numerator: d.numerator,
-      denominator: d.denominator,
+      numerator: parseOptNum(d.numerator),
+      denominator: parseOptNum(d.denominator),
       verificationStatus: d.verification_status,
       verifiedBy: d.verified_by,
+      submissionId: d.submission_id || undefined,
+      koboSubmissionId: d.kobo_submission_id || undefined,
+      sourceType: d.source_type || undefined,
       tags: rawTags,
       disaggregatedValues: d.disaggregated_values || {}
     };
@@ -653,7 +788,7 @@ class MealApiClient {
           ? dataPoint.collectionDate.slice(0, 10)
           : new Date().toISOString().split('T')[0];
 
-      const row = {
+      const baseRow = {
         id: dataPoint.id,
         indicator_id: dataPoint.indicatorId,
         project_id: resolvedProjectId,
@@ -667,12 +802,28 @@ class MealApiClient {
         tags: safeTags,
         disaggregated_values: dataPoint.disaggregatedValues || {}
       };
+      const extendedRow = {
+        ...baseRow,
+        submission_id: dataPoint.submissionId || null,
+        kobo_submission_id: dataPoint.koboSubmissionId || null,
+        source_type: dataPoint.sourceType || (dataPoint.submissionId ? 'native_form' : 'manual')
+      };
 
-      const { data: savedRow, error } = await supabase
+      let { data: savedRow, error } = await supabase
         .from('data_points')
-        .upsert(row)
+        .upsert(extendedRow)
         .select('*')
         .maybeSingle();
+
+      if (error && isMissingColumnError(error)) {
+        const retry = await supabase
+          .from('data_points')
+          .upsert(baseRow)
+          .select('*')
+          .maybeSingle();
+        savedRow = retry.data;
+        error = retry.error;
+      }
 
       if (error) {
         console.error('[ApiClient] Supabase save data point error:', error.message);
@@ -989,7 +1140,13 @@ class MealApiClient {
         reviewerName: d.reviewer_name,
         approvedAt: d.approved_at,
         reviewNotes: d.review_notes,
-        gpsLocation: d.gps_location
+        gpsLocation: d.gps_location,
+        externalSource: d.external_source || undefined,
+        externalSubmissionId: d.external_submission_id || undefined,
+        externalVersionId: d.external_version_id || undefined,
+        rawPayload: d.raw_payload || undefined,
+        syncConflictStatus: d.sync_conflict_status || undefined,
+        externalModifiedAt: d.external_modified_at || undefined
       }));
       const totalCount = typeof count === 'number' ? count : items.length;
       return {
@@ -1074,7 +1231,13 @@ class MealApiClient {
           reviewerName: data.reviewer_name,
           approvedAt: data.approved_at,
           reviewNotes: data.review_notes,
-          gpsLocation: data.gps_location
+          gpsLocation: data.gps_location,
+          externalSource: data.external_source || undefined,
+          externalSubmissionId: data.external_submission_id || undefined,
+          externalVersionId: data.external_version_id || undefined,
+          rawPayload: data.raw_payload || undefined,
+          syncConflictStatus: data.sync_conflict_status || undefined,
+          externalModifiedAt: data.external_modified_at || undefined
         },
         source: 'supabase'
       };
@@ -1091,7 +1254,7 @@ class MealApiClient {
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sub.enumeratorId);
       const validEnumId = isUuid ? sub.enumeratorId : '00000000-0000-0000-0000-000000000001';
 
-      const row = {
+      const baseRow = {
         id: sub.id,
         form_id: sub.formId,
         project_id: sub.projectId,
@@ -1105,7 +1268,20 @@ class MealApiClient {
         review_notes: sub.reviewNotes || null,
         gps_location: sub.gpsLocation || null
       };
-      const { error } = await supabase.from('form_submissions').upsert(row);
+      const extendedRow = {
+        ...baseRow,
+        external_source: sub.externalSource || 'native',
+        external_submission_id: sub.externalSubmissionId || null,
+        external_version_id: sub.externalVersionId || null,
+        raw_payload: sub.rawPayload || null,
+        sync_conflict_status: sub.syncConflictStatus || 'none',
+        external_modified_at: sub.externalModifiedAt || null
+      };
+      let { error } = await supabase.from('form_submissions').upsert(extendedRow);
+      if (error && isMissingColumnError(error)) {
+        const retry = await supabase.from('form_submissions').upsert(baseRow);
+        error = retry.error;
+      }
       if (error) {
         console.error('[ApiClient] Supabase save submission error:', error.message);
         return { success: false, error: error.message };
@@ -1585,7 +1761,9 @@ class MealApiClient {
         findings: d.findings || '',
         status: d.status || 'draft',
         approvedBy: d.approved_by,
-        createdAt: d.created_at
+        createdAt: d.created_at,
+        confidentialityLabel: d.confidentiality_label || undefined,
+        evaluationIds: Array.isArray(d.evaluation_ids) ? d.evaluation_ids : undefined
       }));
       return { success: true, data: mapped, source: 'supabase' };
     } catch (e: any) {
@@ -1599,7 +1777,7 @@ class MealApiClient {
       return { success: false, error: 'Supabase client is not configured.' };
     }
     try {
-      const row = {
+      const baseRow = {
         id: report.id,
         project_id: report.projectId,
         title: report.title,
@@ -1611,7 +1789,16 @@ class MealApiClient {
         status: report.status || 'draft',
         approved_by: report.approvedBy || null
       };
-      const { error } = await supabase.from('meal_reports').upsert(row);
+      const extendedRow = {
+        ...baseRow,
+        confidentiality_label: report.confidentialityLabel || 'INTERNAL USE ONLY',
+        evaluation_ids: report.evaluationIds || []
+      };
+      let { error } = await supabase.from('meal_reports').upsert(extendedRow);
+      if (error && isMissingColumnError(error)) {
+        const retry = await supabase.from('meal_reports').upsert(baseRow);
+        error = retry.error;
+      }
       if (error) {
         console.error('[ApiClient] Supabase save report error:', error.message);
         return { success: false, error: error.message };
@@ -1725,6 +1912,680 @@ class MealApiClient {
     } catch (e: any) {
       console.error('[ApiClient] Supabase save user profile exception:', e);
       return { success: false, error: e.message || 'Failed to save user profile.' };
+    }
+  }
+
+  // ==================== PROJECT OBJECTIVES (V2) ====================
+  async getProjectObjectives(projectId: string): Promise<ApiResponse<ProjectObjective[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { data, error } = await supabase
+        .from('project_objectives')
+        .select('*')
+        .eq('project_id', projectId)
+        .order('order_index', { ascending: true })
+        .order('created_at', { ascending: true });
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V2 migration required: run supabase_migrations_v2.sql to enable project objectives.' };
+        }
+        return { success: false, error: error.message };
+      }
+      const mapped: ProjectObjective[] = (data || []).map((d: any) => ({
+        id: d.id,
+        projectId: d.project_id,
+        parentObjectiveId: d.parent_objective_id || undefined,
+        level: d.level,
+        code: d.code || undefined,
+        title: d.title,
+        description: d.description || '',
+        responsibleUser: d.responsible_user || undefined,
+        orderIndex: Number(d.order_index) || 0,
+        createdAt: d.created_at,
+        updatedAt: d.updated_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load project objectives.' };
+    }
+  }
+
+  async saveProjectObjective(obj: ProjectObjective): Promise<ApiResponse<ProjectObjective>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const row = {
+        id: obj.id,
+        project_id: obj.projectId,
+        parent_objective_id: obj.parentObjectiveId || null,
+        level: obj.level,
+        code: obj.code || null,
+        title: obj.title,
+        description: obj.description || '',
+        responsible_user: obj.responsibleUser || null,
+        order_index: Number(obj.orderIndex) || 0,
+        updated_at: new Date().toISOString()
+      };
+      const { data: saved, error } = await supabase
+        .from('project_objectives')
+        .upsert(row)
+        .select('*')
+        .maybeSingle();
+      if (error) return { success: false, error: error.message };
+      return {
+        success: true,
+        data: saved ? {
+          id: saved.id,
+          projectId: saved.project_id,
+          parentObjectiveId: saved.parent_objective_id || undefined,
+          level: saved.level,
+          code: saved.code || undefined,
+          title: saved.title,
+          description: saved.description || '',
+          responsibleUser: saved.responsible_user || undefined,
+          orderIndex: Number(saved.order_index) || 0,
+          createdAt: saved.created_at,
+          updatedAt: saved.updated_at
+        } : obj,
+        source: 'supabase'
+      };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to save project objective.' };
+    }
+  }
+
+  async deleteProjectObjective(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { error } = await supabase.from('project_objectives').delete().eq('id', id);
+      if (error) return { success: false, error: error.message };
+      return { success: true, data: { deleted: true }, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to delete objective.' };
+    }
+  }
+
+  // ==================== FORM QUESTION <-> INDICATOR LINKS (V2) ====================
+  async getFormQuestionIndicatorLinks(params: {
+    projectId?: string;
+    formId?: string;
+    indicatorId?: string;
+  }): Promise<ApiResponse<FormQuestionIndicatorLink[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      let q = supabase.from('form_question_indicator_links').select('*').order('created_at', { ascending: true });
+      if (params.projectId) q = q.eq('project_id', params.projectId);
+      if (params.formId) q = q.eq('form_id', params.formId);
+      if (params.indicatorId) q = q.eq('indicator_id', params.indicatorId);
+      const { data, error } = await q;
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V2 migration required: run supabase_migrations_v2.sql for relational form-indicator links.' };
+        }
+        return { success: false, error: error.message };
+      }
+      const mapped: FormQuestionIndicatorLink[] = (data || []).map((d: any) => ({
+        id: d.id,
+        projectId: d.project_id,
+        formId: d.form_id,
+        questionId: d.question_id,
+        questionName: d.question_name,
+        questionLabel: d.question_label,
+        indicatorId: d.indicator_id,
+        aggregationRule: d.aggregation_rule || 'latest',
+        createdAt: d.created_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load form-question-indicator links.' };
+    }
+  }
+
+  async syncFormQuestionIndicatorLinks(
+    projectId: string,
+    formId: string,
+    fields: FormField[]
+  ): Promise<ApiResponse<FormQuestionIndicatorLink[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { error: delErr } = await supabase
+        .from('form_question_indicator_links')
+        .delete()
+        .eq('form_id', formId);
+      if (delErr && !isMissingTableError(delErr)) {
+        return { success: false, error: delErr.message };
+      }
+      if (delErr && isMissingTableError(delErr)) {
+        return { success: true, data: [], source: 'supabase' };
+      }
+
+      const linkedFields = fields.filter(f => Boolean(f.mappedIndicatorId));
+      if (linkedFields.length === 0) {
+        return { success: true, data: [], source: 'supabase' };
+      }
+
+      const rows = linkedFields.map(f => ({
+        id: `fqlink_${formId}_${f.id}_${f.mappedIndicatorId}`.slice(0, 64),
+        project_id: projectId,
+        form_id: formId,
+        question_id: f.id,
+        question_name: f.koboQuestionName || f.id,
+        question_label: f.label,
+        indicator_id: f.mappedIndicatorId as string,
+        aggregation_rule: 'latest'
+      }));
+
+      const { data: inserted, error: insErr } = await supabase
+        .from('form_question_indicator_links')
+        .upsert(rows, { onConflict: 'form_id,question_id,indicator_id' })
+        .select('*');
+      if (insErr) return { success: false, error: insErr.message };
+
+      const mapped: FormQuestionIndicatorLink[] = (inserted || []).map((d: any) => ({
+        id: d.id,
+        projectId: d.project_id,
+        formId: d.form_id,
+        questionId: d.question_id,
+        questionName: d.question_name,
+        questionLabel: d.question_label,
+        indicatorId: d.indicator_id,
+        aggregationRule: d.aggregation_rule || 'latest',
+        createdAt: d.created_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to synchronise question-indicator links.' };
+    }
+  }
+
+  // ==================== MEAL ACTIVITIES TRACKER (V2) ====================
+  async getMealActivities(params: {
+    organisationId?: string;
+    projectId?: string;
+    projectIds?: string[];
+  }): Promise<ApiResponse<MealActivity[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    if (!params.projectId && params.projectIds && params.projectIds.length === 0) {
+      return { success: true, data: [], source: 'supabase' };
+    }
+    try {
+      let q = supabase.from('meal_activities').select('*').order('due_date', { ascending: true });
+      if (params.organisationId) q = q.eq('organisation_id', params.organisationId);
+      if (params.projectId) q = q.eq('project_id', params.projectId);
+      else if (params.projectIds && params.projectIds.length > 0) q = q.in('project_id', params.projectIds);
+
+      const { data, error } = await q;
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V2 migration required: run supabase_migrations_v2.sql to enable MEAL Activity Tracker.' };
+        }
+        return { success: false, error: error.message };
+      }
+      const mapped: MealActivity[] = (data || []).map((d: any) => ({
+        id: d.id,
+        organisationId: d.organisation_id,
+        projectId: d.project_id,
+        indicatorId: d.indicator_id || undefined,
+        evaluationId: d.evaluation_id || undefined,
+        objectiveId: d.objective_id || undefined,
+        title: d.title,
+        description: d.description || '',
+        activityType: d.activity_type || 'monitoring',
+        assignedToId: d.assigned_to_id || undefined,
+        assignedToName: d.assigned_to_name || 'Unassigned',
+        startDate: d.start_date,
+        dueDate: d.due_date,
+        priority: d.priority || 'Medium',
+        status: d.status || 'Not started',
+        completionNotes: d.completion_notes || undefined,
+        createdAt: d.created_at,
+        updatedAt: d.updated_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load MEAL activities.' };
+    }
+  }
+
+  async saveMealActivity(activity: MealActivity): Promise<ApiResponse<MealActivity>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const row = {
+        id: activity.id,
+        organisation_id: activity.organisationId,
+        project_id: activity.projectId,
+        indicator_id: activity.indicatorId || null,
+        evaluation_id: activity.evaluationId || null,
+        objective_id: activity.objectiveId || null,
+        title: activity.title,
+        description: activity.description || '',
+        activity_type: activity.activityType || 'monitoring',
+        assigned_to_id: activity.assignedToId || null,
+        assigned_to_name: activity.assignedToName || 'Unassigned',
+        start_date: activity.startDate,
+        due_date: activity.dueDate,
+        priority: activity.priority || 'Medium',
+        status: activity.status || 'Not started',
+        completion_notes: activity.completionNotes || null,
+        updated_at: new Date().toISOString()
+      };
+      const { error } = await supabase.from('meal_activities').upsert(row);
+      if (error) return { success: false, error: error.message };
+      return { success: true, data: activity, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to save MEAL activity.' };
+    }
+  }
+
+  async deleteMealActivity(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { error } = await supabase.from('meal_activities').delete().eq('id', id);
+      if (error) return { success: false, error: error.message };
+      return { success: true, data: { deleted: true }, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to delete MEAL activity.' };
+    }
+  }
+
+  // ==================== DOCUMENT VERSION HISTORY (V2) ====================
+  async getDocumentVersions(
+    entityType: DocumentVersionEntityType,
+    entityId: string
+  ): Promise<ApiResponse<DocumentVersion[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { data, error } = await supabase
+        .from('document_versions')
+        .select('*')
+        .eq('entity_type', entityType)
+        .eq('entity_id', entityId)
+        .order('version_number', { ascending: false });
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V2 migration required: run supabase_migrations_v2.sql to enable Document Version History.' };
+        }
+        return { success: false, error: error.message };
+      }
+      const mapped: DocumentVersion[] = (data || []).map((d: any) => ({
+        id: d.id,
+        organisationId: d.organisation_id,
+        projectId: d.project_id || undefined,
+        entityType: d.entity_type,
+        entityId: d.entity_id,
+        versionNumber: Number(d.version_number),
+        authorId: d.author_id,
+        authorName: d.author_name,
+        changeSummary: d.change_summary,
+        snapshotData: d.snapshot_data || {},
+        restoredFromVersionId: d.restored_from_version_id || undefined,
+        createdAt: d.created_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load document versions.' };
+    }
+  }
+
+  async createDocumentVersion(params: {
+    organisationId: string;
+    projectId?: string;
+    entityType: DocumentVersionEntityType;
+    entityId: string;
+    authorId: string;
+    authorName: string;
+    changeSummary: string;
+    snapshotData: Record<string, any>;
+    restoredFromVersionId?: string;
+  }): Promise<ApiResponse<DocumentVersion>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { data: latest } = await supabase
+        .from('document_versions')
+        .select('version_number')
+        .eq('entity_type', params.entityType)
+        .eq('entity_id', params.entityId)
+        .order('version_number', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      const nextVersion = (latest?.version_number ? Number(latest.version_number) : 0) + 1;
+      const newId = `ver_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const row = {
+        id: newId,
+        organisation_id: params.organisationId,
+        project_id: params.projectId || null,
+        entity_type: params.entityType,
+        entity_id: params.entityId,
+        version_number: nextVersion,
+        author_id: params.authorId,
+        author_name: params.authorName,
+        change_summary: params.changeSummary,
+        snapshot_data: params.snapshotData,
+        restored_from_version_id: params.restoredFromVersionId || null,
+        created_at: new Date().toISOString()
+      };
+
+      const { data: inserted, error } = await supabase
+        .from('document_versions')
+        .insert(row)
+        .select('*')
+        .maybeSingle();
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V2 migration required: run supabase_migrations_v2.sql to record document versions.' };
+        }
+        return { success: false, error: error.message };
+      }
+
+      const d = inserted || row;
+      return {
+        success: true,
+        data: {
+          id: d.id,
+          organisationId: d.organisation_id,
+          projectId: d.project_id || undefined,
+          entityType: d.entity_type,
+          entityId: d.entity_id,
+          versionNumber: Number(d.version_number),
+          authorId: d.author_id,
+          authorName: d.author_name,
+          changeSummary: d.change_summary,
+          snapshotData: d.snapshot_data || {},
+          restoredFromVersionId: d.restored_from_version_id || undefined,
+          createdAt: d.created_at
+        },
+        source: 'supabase'
+      };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to record document version.' };
+    }
+  }
+
+  // ==================== DATA QUALITY ASSESSMENTS (V2) ====================
+  async getDataQualityAssessments(projectId: string): Promise<ApiResponse<DataQualityAssessmentRecord[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { data, error } = await supabase
+        .from('data_quality_assessments')
+        .select('*')
+        .eq('project_id', projectId)
+        .order('created_at', { ascending: false });
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V2 migration required: run supabase_migrations_v2.sql to enable persistent DQA records.' };
+        }
+        return { success: false, error: error.message };
+      }
+      const mapped: DataQualityAssessmentRecord[] = (data || []).map((d: any) => ({
+        id: d.id,
+        projectId: d.project_id,
+        indicatorId: d.indicator_id || undefined,
+        dataPointId: d.data_point_id || undefined,
+        submissionId: d.submission_id || undefined,
+        checkType: d.check_type,
+        severity: d.severity,
+        status: d.status,
+        findings: d.findings,
+        resolutionNotes: d.resolution_notes || undefined,
+        reviewedBy: d.reviewed_by || undefined,
+        reviewedAt: d.reviewed_at || undefined,
+        createdAt: d.created_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load data quality assessments.' };
+    }
+  }
+
+  async saveDataQualityAssessment(record: DataQualityAssessmentRecord): Promise<ApiResponse<DataQualityAssessmentRecord>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const row = {
+        id: record.id,
+        project_id: record.projectId,
+        indicator_id: record.indicatorId || null,
+        data_point_id: record.dataPointId || null,
+        submission_id: record.submissionId || null,
+        check_type: record.checkType,
+        severity: record.severity,
+        status: record.status,
+        findings: record.findings,
+        resolution_notes: record.resolutionNotes || null,
+        reviewed_by: record.reviewedBy || null,
+        reviewed_at: record.reviewedAt || null
+      };
+      const { error } = await supabase.from('data_quality_assessments').upsert(row);
+      if (error) return { success: false, error: error.message };
+      return { success: true, data: record, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to save data quality assessment.' };
+    }
+  }
+
+  // ==================== KOBOTOOLBOX NON-SECRET METADATA (V2) ====================
+  async getKoboConnections(organisationId: string): Promise<ApiResponse<KoboConnection[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { data, error } = await supabase
+        .from('kobo_connections')
+        .select('*')
+        .eq('organisation_id', organisationId)
+        .order('updated_at', { ascending: false });
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V2 migration required: run supabase_migrations_v2.sql to enable KoboToolbox integration.' };
+        }
+        return { success: false, error: error.message };
+      }
+      const mapped: KoboConnection[] = (data || []).map((d: any) => ({
+        id: d.id,
+        organisationId: d.organisation_id,
+        serverUrl: d.server_url,
+        serverType: d.server_type,
+        accountUsername: d.account_username || undefined,
+        capabilities: d.capabilities || {
+          supportsApiV2: true,
+          supportsProjectCreation: false,
+          supportsXlsFormExport: true,
+          supportsRestServices: true,
+          supportsSubmissionsPagination: true
+        },
+        status: d.status,
+        lastTestedAt: d.last_tested_at || undefined,
+        lastError: d.last_error || undefined,
+        createdBy: d.created_by || undefined,
+        createdAt: d.created_at,
+        updatedAt: d.updated_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load KoboToolbox connections.' };
+    }
+  }
+
+  async getKoboProjectLinks(organisationId: string, projectId?: string): Promise<ApiResponse<KoboProjectLink[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      let q = supabase.from('kobo_project_links').select('*').eq('organisation_id', organisationId).order('created_at', { ascending: false });
+      if (projectId) q = q.eq('project_id', projectId);
+      const { data, error } = await q;
+      if (error) {
+        if (isMissingTableError(error)) return { success: true, data: [], source: 'supabase' };
+        return { success: false, error: error.message };
+      }
+      const mapped: KoboProjectLink[] = (data || []).map((d: any) => ({
+        id: d.id,
+        organisationId: d.organisation_id,
+        connectionId: d.connection_id,
+        projectId: d.project_id,
+        koboAssetUid: d.kobo_asset_uid,
+        koboProjectName: d.kobo_project_name,
+        deploymentStatus: d.deployment_status || 'draft',
+        deployedVersionId: d.deployed_version_id || undefined,
+        koboOwner: d.kobo_owner || undefined,
+        lastSyncedAt: d.last_synced_at || undefined,
+        metadata: d.metadata || {},
+        createdAt: d.created_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load Kobo project links.' };
+    }
+  }
+
+  async getKoboFormLinks(params: {
+    organisationId?: string;
+    projectId?: string;
+    formId?: string;
+  }): Promise<ApiResponse<KoboFormLink[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      let q = supabase.from('kobo_form_links').select('*').order('updated_at', { ascending: false });
+      if (params.organisationId) q = q.eq('organisation_id', params.organisationId);
+      if (params.projectId) q = q.eq('project_id', params.projectId);
+      if (params.formId) q = q.eq('form_id', params.formId);
+      const { data, error } = await q;
+      if (error) {
+        if (isMissingTableError(error)) return { success: true, data: [], source: 'supabase' };
+        return { success: false, error: error.message };
+      }
+      const mapped: KoboFormLink[] = (data || []).map((d: any) => ({
+        id: d.id,
+        organisationId: d.organisation_id,
+        projectId: d.project_id,
+        formId: d.form_id,
+        connectionId: d.connection_id,
+        koboAssetUid: d.kobo_asset_uid,
+        koboVersionId: d.kobo_version_id || undefined,
+        deployedVersionNumber: Number(d.deployed_version_number) || 0,
+        deploymentStatus: d.deployment_status || 'draft',
+        enketoUrl: d.enketo_url || undefined,
+        kobocollectServerUrl: d.kobocollect_server_url || undefined,
+        syncEnabled: Boolean(d.sync_enabled),
+        autoSyncIntervalMinutes: Number(d.auto_sync_interval_minutes) || 0,
+        webhookUid: d.webhook_uid || undefined,
+        lastSubmissionSyncAt: d.last_submission_sync_at || undefined,
+        createdAt: d.created_at,
+        updatedAt: d.updated_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load Kobo form links.' };
+    }
+  }
+
+  async getKoboSyncLogs(organisationId: string, projectId?: string, limit = 50): Promise<ApiResponse<KoboSyncLog[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      let q = supabase
+        .from('kobo_sync_logs')
+        .select('*')
+        .eq('organisation_id', organisationId)
+        .order('started_at', { ascending: false })
+        .limit(limit);
+      if (projectId) q = q.eq('project_id', projectId);
+      const { data, error } = await q;
+      if (error) {
+        if (isMissingTableError(error)) return { success: true, data: [], source: 'supabase' };
+        return { success: false, error: error.message };
+      }
+      const mapped: KoboSyncLog[] = (data || []).map((d: any) => ({
+        id: d.id,
+        organisationId: d.organisation_id,
+        projectId: d.project_id,
+        formLinkId: d.form_link_id || undefined,
+        syncMode: d.sync_mode,
+        status: d.status,
+        recordsFetched: Number(d.records_fetched) || 0,
+        recordsInserted: Number(d.records_inserted) || 0,
+        recordsSkippedDuplicate: Number(d.records_skipped_duplicate) || 0,
+        conflictsDetected: Number(d.conflicts_detected) || 0,
+        httpStatus: d.http_status || undefined,
+        errorMessage: d.error_message || undefined,
+        startedAt: d.started_at,
+        completedAt: d.completed_at || undefined
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load Kobo sync logs.' };
+    }
+  }
+
+  // ==================== ORGANISATION WORKSPACE AGGREGATION (V2) ====================
+  async getOrganisationWorkspaceOverview(
+    organisationId: string,
+    restrictedProjectIds?: string[]
+  ): Promise<ApiResponse<{ metrics: WorkspaceOverviewMetrics; projects: Project[]; overdueActivitiesList: MealActivity[] }>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const projRes = await this.getProjects(organisationId);
+      if (!projRes.success) return { success: false, error: projRes.error };
+
+      let orgProjects = projRes.data || [];
+      if (restrictedProjectIds && restrictedProjectIds.length > 0) {
+        orgProjects = orgProjects.filter(p => restrictedProjectIds.includes(p.id));
+      }
+
+      const projectIds = orgProjects.map(p => p.id);
+      if (projectIds.length === 0) {
+        return {
+          success: true,
+          data: {
+            metrics: {
+              activeProjects: 0,
+              totalProjects: 0,
+              totalIndicators: 0,
+              totalForms: 0,
+              totalSubmissions: 0,
+              totalEvaluations: 0,
+              totalReports: 0,
+              pendingApprovals: 0,
+              overdueActivities: 0
+            },
+            projects: [],
+            overdueActivitiesList: []
+          },
+          source: 'supabase'
+        };
+      }
+
+      const todayIso = new Date().toISOString().split('T')[0];
+
+      const [indCount, formCount, subCount, pendingSubCount, draftReportCount, evalCount, reportCount, actRes] = await Promise.all([
+        supabase.from('indicators').select('id', { count: 'exact', head: true }).in('project_id', projectIds),
+        supabase.from('collection_forms').select('id', { count: 'exact', head: true }).in('project_id', projectIds),
+        supabase.from('form_submissions').select('id', { count: 'exact', head: true }).in('project_id', projectIds),
+        supabase.from('form_submissions').select('id', { count: 'exact', head: true }).in('project_id', projectIds).in('status', ['submitted', 'under_review']),
+        supabase.from('meal_reports').select('id', { count: 'exact', head: true }).in('project_id', projectIds).eq('status', 'draft'),
+        supabase.from('evaluations').select('id', { count: 'exact', head: true }).in('project_id', projectIds),
+        supabase.from('meal_reports').select('id', { count: 'exact', head: true }).in('project_id', projectIds),
+        this.getMealActivities({ organisationId, projectIds })
+      ]);
+
+      const activities = actRes.success ? (actRes.data || []) : [];
+      const overdueActivitiesList = activities.filter(
+        a => a.status !== 'Completed' && a.status !== 'Cancelled' && a.dueDate < todayIso
+      );
+
+      const metrics: WorkspaceOverviewMetrics = {
+        activeProjects: orgProjects.filter(p => (p.status || 'Active') === 'Active').length,
+        totalProjects: orgProjects.length,
+        totalIndicators: indCount.count || 0,
+        totalForms: formCount.count || 0,
+        totalSubmissions: subCount.count || 0,
+        totalEvaluations: evalCount.count || 0,
+        totalReports: reportCount.count || 0,
+        pendingApprovals: (pendingSubCount.count || 0) + (draftReportCount.count || 0),
+        overdueActivities: overdueActivitiesList.length
+      };
+
+      return {
+        success: true,
+        data: { metrics, projects: orgProjects, overdueActivitiesList },
+        source: 'supabase'
+      };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to compute organisation workspace metrics.' };
     }
   }
 }

@@ -5,7 +5,7 @@ import { EditIcon, DeleteIcon, PlusIcon, CheckCircleIcon, ExclamationCircleIcon,
 import Button from './ui/Button';
 import ProgressBar from './ui/ProgressBar';
 import Badge from './ui/Badge';
-import { getIndicatorStatus } from '../utils/mneUtils'; // Import the utility function
+import { calculateIndicatorMetrics, normalizeIndicatorDataType } from '../utils/mneUtils';
 import { accessControl } from '../services/authService';
 
 interface IndicatorCardProps {
@@ -22,9 +22,15 @@ const IndicatorCard: React.FC<IndicatorCardProps> = ({ indicator, dataPoints, on
   const canCollectData = !accessControl.isReadOnly();
   const latestDataPoint = dataPoints
     .filter(dp => dp.indicatorId === indicator.id)
-    .sort((a, b) => new Date(b.collectionDate).getTime() - new Date(a.collectionDate).getTime())[0];
+    .sort((a, b) => {
+      const timeA = new Date(a.collectionDate).getTime();
+      const timeB = new Date(b.collectionDate).getTime();
+      return (Number.isFinite(timeB) ? timeB : 0) - (Number.isFinite(timeA) ? timeA : 0);
+    })[0];
 
-  const status = getIndicatorStatus(indicator, latestDataPoint); // Use the utility function
+  const normalizedDataType = normalizeIndicatorDataType(indicator.dataType);
+  const metrics = calculateIndicatorMetrics(indicator, latestDataPoint);
+  const status = metrics.status;
 
   const getBadgeColor = (currentStatus: IndicatorStatus) => {
     switch(currentStatus) {
@@ -32,7 +38,7 @@ const IndicatorCard: React.FC<IndicatorCardProps> = ({ indicator, dataPoints, on
       case IndicatorStatus.AT_RISK: return 'yellow';
       case IndicatorStatus.OFF_TRACK: return 'red';
       case IndicatorStatus.NO_DATA: return 'gray';
-      case IndicatorStatus.NOT_APPLICABLE: return 'blue'; // Or a different color like purple
+      case IndicatorStatus.NOT_APPLICABLE: return 'blue';
       default: return 'gray';
     }
   };
@@ -53,36 +59,39 @@ const IndicatorCard: React.FC<IndicatorCardProps> = ({ indicator, dataPoints, on
       case IndicatorDataType.Text: return 'purple';
       default: return 'gray';
     }
-  }
+  };
+
+  const formatMetricValue = (val: string | number | undefined) => {
+    if (val === undefined || val === null || val === '') return 'N/A';
+    if (typeof val === 'number') return val.toLocaleString();
+    if (normalizedDataType !== IndicatorDataType.Text) {
+      const parsed = Number(String(val).replace(/,/g, ''));
+      if (String(val).trim() !== '' && Number.isFinite(parsed)) {
+        return parsed.toLocaleString();
+      }
+    }
+    return String(val);
+  };
 
   const isCalculatedOrAggregated = indicator.calculationFormula || (indicator.aggregationType && indicator.aggregationType !== AggregationType.NONE);
 
   const actualValueForDisplay = latestDataPoint?.actualValue ?? 'N/A';
   const targetValueForDisplay = indicator.targetValue ?? 'N/A';
-  
-  let progressBarValue = 0;
-  let progressBarMax = 100;
-
-  if (latestDataPoint && typeof latestDataPoint.actualValue === 'number' && typeof indicator.targetValue === 'number') {
-    progressBarValue = latestDataPoint.actualValue;
-    if (indicator.dataType === IndicatorDataType.Percentage) {
-      // If targetValue is e.g. 80 (meaning 80%), and actual is 40 (meaning 40%), progress bar should show 40 out of 80 (or 100 if target is 100)
-      progressBarMax = indicator.targetValue === 100 ? 100 : indicator.targetValue; 
-    } else { // Numeric
-      progressBarMax = indicator.targetValue;
-    }
-  }
-
 
   return (
     <div className="bg-white shadow-lg rounded-xl p-6 hover:shadow-xl transition-shadow duration-300 flex flex-col h-full">
       <div className="flex-grow">
         <div className="flex justify-between items-start mb-1">
           <h3 className="text-xl font-semibold text-primary-dark flex-1 mr-2">{indicator.name}</h3>
-          <Badge colorScheme={dataTypeBadgeColor(indicator.dataType)} size="sm">{indicator.dataType}</Badge>
+          <Badge colorScheme={dataTypeBadgeColor(normalizedDataType)} size="sm">{normalizedDataType}</Badge>
         </div>
-        <div className="mb-3">
+        <div className="mb-3 flex items-center gap-2 flex-wrap">
              <Badge colorScheme={getBadgeColor(status)} icon={getStatusIcon(status)} size="sm">{status}</Badge>
+             {metrics.achievementPercentage !== null && (
+               <span className="text-xs font-semibold text-neutral-600">
+                 ({metrics.achievementPercentage}% of target)
+               </span>
+             )}
         </div>
 
         <p className="text-sm text-neutral-600 mb-1 italic">Unit: {indicator.unitOfMeasure}</p>
@@ -96,18 +105,21 @@ const IndicatorCard: React.FC<IndicatorCardProps> = ({ indicator, dataPoints, on
 
         <div className="mb-4">
           <p className="text-sm font-medium text-neutral-700">
-            Target: <span className="font-bold">{typeof targetValueForDisplay === 'number' ? targetValueForDisplay.toLocaleString() : targetValueForDisplay}</span> 
-            {indicator.dataType === IndicatorDataType.Percentage ? '%' : ''}
+            Target: <span className="font-bold">{formatMetricValue(targetValueForDisplay)}</span> 
+            {normalizedDataType === IndicatorDataType.Percentage ? '%' : ''}
           </p>
           {latestDataPoint ? (
             <>
               <p className="text-sm text-neutral-700">
-                Actual (Latest): <span className="font-bold">{typeof actualValueForDisplay === 'number' ? actualValueForDisplay.toLocaleString() : actualValueForDisplay}</span>
-                {indicator.dataType === IndicatorDataType.Percentage ? '%' : ''}
+                Actual (Latest): <span className="font-bold">{formatMetricValue(actualValueForDisplay)}</span>
+                {normalizedDataType === IndicatorDataType.Percentage ? '%' : ''}
                 <span className="text-xs text-neutral-500 ml-2">
                   (as of {new Date(latestDataPoint.collectionDate).toLocaleDateString()})
                 </span>
               </p>
+              {metrics.calculationNote && (
+                <p className="mt-1 text-xs text-neutral-500 italic">{metrics.calculationNote}</p>
+              )}
               {latestDataPoint.tags && Object.keys(latestDataPoint.tags).length > 0 && (
                 <div className="mt-1 text-xs text-neutral-500">
                   Disaggregated by: {Object.entries(latestDataPoint.tags).map(([key, value]) => `${key}: ${value}`).join(', ')}
@@ -119,16 +131,25 @@ const IndicatorCard: React.FC<IndicatorCardProps> = ({ indicator, dataPoints, on
           )}
         </div>
 
-        {(indicator.dataType === IndicatorDataType.Numeric || indicator.dataType === IndicatorDataType.Percentage) && 
+        {normalizedDataType !== IndicatorDataType.Text && 
          status !== IndicatorStatus.NOT_APPLICABLE && status !== IndicatorStatus.NO_DATA &&
-         typeof progressBarValue === 'number' && typeof progressBarMax === 'number' && progressBarMax !== 0 && (
-          <div className="mb-4">
+         metrics.achievementPercentage !== null && (
+          <div className="mb-3">
             <ProgressBar 
-              value={progressBarValue} 
-              max={progressBarMax}
+              value={metrics.achievementPercentage} 
+              max={100}
               status={status}
             />
           </div>
+        )}
+
+        {normalizedDataType !== IndicatorDataType.Text && metrics.appliedThresholds && (
+          <p className="text-[11px] text-neutral-500 mb-3 bg-neutral-50 border border-neutral-200 rounded px-2 py-1">
+            RAG Rules{metrics.hasCustomThresholds ? '' : ' (Default)'}:{' '}
+            <span className="text-red-700 font-medium">&lt;{metrics.appliedThresholds.offTrackLessThan}% Off Track</span>{' · '}
+            <span className="text-amber-700 font-medium">&lt;{metrics.appliedThresholds.atRiskLessThan}% At Risk</span>{' · '}
+            <span className="text-green-700 font-medium">≥{metrics.appliedThresholds.atRiskLessThan}% On Track</span>
+          </p>
         )}
         
         {latestDataPoint?.notes && (

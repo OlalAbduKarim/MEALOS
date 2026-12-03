@@ -5,6 +5,8 @@ import Button from '../ui/Button';
 import { PlusIcon, BookOpenIcon, EditIcon, DeleteIcon } from '../../constants';
 import { mealApiClient } from '../../services/apiClient';
 import { accessControl } from '../../services/authService';
+import { recordDocumentVersion } from '../../services/versionService';
+import DocumentVersionHistoryDrawer from '../ui/DocumentVersionHistoryDrawer';
 
 interface EvaluationManagementViewProps {
   activeProject: Project | null;
@@ -53,9 +55,10 @@ export const EvaluationManagementView: React.FC<EvaluationManagementViewProps> =
   const [modalError, setModalError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Delete confirmation state
+  // Delete confirmation & Version History state
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
 
   const canManage = !accessControl.isReadOnly() && accessControl.getCurrentRole() !== 'enumerator';
 
@@ -234,6 +237,15 @@ export const EvaluationManagementView: React.FC<EvaluationManagementViewProps> =
         entityId: record.id,
         details: `${editingEvalId ? 'Updated' : 'Registered'} ${record.type} evaluation "${record.title}"`
       });
+
+      recordDocumentVersion({
+        organisationId: targetProj?.organisationId || currentUser.organisationId || '',
+        projectId: targetProjectId,
+        entityType: 'evaluation',
+        entityId: record.id,
+        changeSummary: `${editingEvalId ? 'Updated' : 'Registered'} evaluation "${record.title}" (${record.status})`,
+        snapshotData: record
+      }).catch(() => {});
 
       await loadEvaluations();
       setSelectedEval(record);
@@ -478,16 +490,24 @@ export const EvaluationManagementView: React.FC<EvaluationManagementViewProps> =
                       </span>
                     </div>
 
-                    {canManage && (
-                      <div className="flex items-center gap-2">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => openEditModal(selectedEval)}
-                          leftIcon={<EditIcon />}
-                        >
-                          Edit
-                        </Button>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setIsHistoryOpen(true)}
+                      >
+                        Version History
+                      </Button>
+                      {canManage && (
+                        <>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => openEditModal(selectedEval)}
+                            leftIcon={<EditIcon />}
+                          >
+                            Edit
+                          </Button>
                         {confirmDeleteId === selectedEval.id ? (
                           <div className="flex items-center gap-1.5">
                             <Button
@@ -518,8 +538,9 @@ export const EvaluationManagementView: React.FC<EvaluationManagementViewProps> =
                             Delete
                           </Button>
                         )}
-                      </div>
-                    )}
+                        </>
+                      )}
+                    </div>
                   </div>
 
                   <h3 className="text-xl font-bold text-neutral-800">{selectedEval.title}</h3>
@@ -775,6 +796,26 @@ export const EvaluationManagementView: React.FC<EvaluationManagementViewProps> =
             </div>
           </div>
         </div>
+      )}
+      {selectedEval && (
+        <DocumentVersionHistoryDrawer
+          isOpen={isHistoryOpen}
+          onClose={() => setIsHistoryOpen(false)}
+          entityType="evaluation"
+          entityId={selectedEval.id}
+          entityTitle={selectedEval.title}
+          currentLiveSnapshot={selectedEval}
+          canRestore={canManage}
+          onRestoreSnapshot={async (snap) => {
+            const restored: Evaluation = { ...snap, id: selectedEval.id, projectId: selectedEval.projectId } as Evaluation;
+            const res = await mealApiClient.saveEvaluation(restored);
+            if (res.success) {
+              await loadEvaluations();
+              setSelectedEval(restored);
+            }
+            return res.success;
+          }}
+        />
       )}
     </div>
   );

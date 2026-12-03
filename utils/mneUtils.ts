@@ -12,12 +12,78 @@ export interface IndicatorMetrics {
   formattedTarget: string;
   calculationNote?: string;
   hasZeroDenominator?: boolean;
+  appliedThresholds?: StatusThresholds;
+  hasCustomThresholds?: boolean;
 }
 
 export interface DisaggregationResult {
   categories: Record<string, number>;
   total: number;
 }
+
+export const normalizeIndicatorDataType = (rawType?: unknown): IndicatorDataType => {
+  const val = String(rawType ?? '').trim().toLowerCase();
+  if (val === 'percentage' || val === 'percent' || val === '%' || val === 'ratio') {
+    return IndicatorDataType.Percentage;
+  }
+  if (val === 'text' || val === 'qualitative' || val === 'narrative' || val === 'string') {
+    return IndicatorDataType.Text;
+  }
+  return IndicatorDataType.Numeric;
+};
+
+export const parsePersistedStatusThresholds = (rawThresholds?: unknown): StatusThresholds | undefined => {
+  let parsed: any = rawThresholds;
+  if (typeof rawThresholds === 'string') {
+    try {
+      parsed = JSON.parse(rawThresholds);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    return undefined;
+  }
+  const offRaw = parsed.offTrackLessThan ?? parsed.off_track_less_than;
+  const atRiskRaw = parsed.atRiskLessThan ?? parsed.at_risk_less_than;
+
+  const offVal = offRaw !== undefined && offRaw !== null && offRaw !== '' ? Number(offRaw) : NaN;
+  const atRiskVal = atRiskRaw !== undefined && atRiskRaw !== null && atRiskRaw !== '' ? Number(atRiskRaw) : NaN;
+
+  if (!Number.isFinite(offVal) || !Number.isFinite(atRiskVal)) {
+    return undefined;
+  }
+
+  return {
+    offTrackLessThan: offVal,
+    atRiskLessThan: atRiskVal,
+  };
+};
+
+export const resolveStatusThresholds = (rawThresholds?: unknown): StatusThresholds => {
+  let parsed: any = rawThresholds;
+  if (typeof rawThresholds === 'string') {
+    try {
+      parsed = JSON.parse(rawThresholds);
+    } catch {
+      parsed = undefined;
+    }
+  }
+  const offRaw = parsed && typeof parsed === 'object'
+    ? (parsed.offTrackLessThan ?? parsed.off_track_less_than)
+    : undefined;
+  const atRiskRaw = parsed && typeof parsed === 'object'
+    ? (parsed.atRiskLessThan ?? parsed.at_risk_less_than)
+    : undefined;
+
+  const offVal = offRaw !== undefined && offRaw !== null && offRaw !== '' ? Number(offRaw) : NaN;
+  const atRiskVal = atRiskRaw !== undefined && atRiskRaw !== null && atRiskRaw !== '' ? Number(atRiskRaw) : NaN;
+
+  return {
+    offTrackLessThan: Number.isFinite(offVal) ? offVal : DEFAULT_STATUS_THRESHOLDS.offTrackLessThan,
+    atRiskLessThan: Number.isFinite(atRiskVal) ? atRiskVal : DEFAULT_STATUS_THRESHOLDS.atRiskLessThan,
+  };
+};
 
 /**
  * Authoritative MEAL Indicator Calculation Engine
@@ -34,25 +100,49 @@ export const calculateIndicatorMetrics = (
   indicator: Indicator, 
   latestDataPoint?: DataPoint
 ): IndicatorMetrics => {
+  const normalizedDataType = normalizeIndicatorDataType(indicator.dataType);
   const isLowerBetter = indicator.directionality === 'lower_is_better';
   const isTargetRange = indicator.directionality === 'target_range';
+  const persistedThresholds = parsePersistedStatusThresholds(indicator.statusThresholds);
+  const thresholds = persistedThresholds || resolveStatusThresholds(indicator.statusThresholds);
 
   // 1. Text / Qualitative Indicators
-  if (indicator.dataType === IndicatorDataType.Text) {
+  if (normalizedDataType === IndicatorDataType.Text) {
     return {
-      status: latestDataPoint?.actualValue ? IndicatorStatus.ON_TRACK : IndicatorStatus.NO_DATA,
+      status: latestDataPoint?.actualValue !== undefined && latestDataPoint?.actualValue !== null && String(latestDataPoint.actualValue).trim() !== ''
+        ? IndicatorStatus.ON_TRACK
+        : IndicatorStatus.NO_DATA,
       achievementPercentage: null,
       progressFromBaseline: null,
       variance: null,
       isLowerBetter: false,
       isTargetRange: false,
       formattedActual: latestDataPoint?.actualValue ? String(latestDataPoint.actualValue) : 'No data',
-      formattedTarget: String(indicator.targetValue || 'Qualitative Goal')
+      formattedTarget: String(indicator.targetValue || 'Qualitative Goal'),
+      appliedThresholds: persistedThresholds,
+      hasCustomThresholds: Boolean(persistedThresholds)
     };
   }
 
-  // 2. Missing data point or empty value
-  if (!latestDataPoint || latestDataPoint.actualValue === '' || latestDataPoint.actualValue === undefined || latestDataPoint.actualValue === null) {
+  // 2. Missing data point or empty value (unless valid numerator & denominator exist)
+  const hasNumeratorAndDenominator =
+    latestDataPoint !== undefined &&
+    latestDataPoint.numerator !== undefined &&
+    latestDataPoint.numerator !== null &&
+    String(latestDataPoint.numerator).trim() !== '' &&
+    latestDataPoint.denominator !== undefined &&
+    latestDataPoint.denominator !== null &&
+    String(latestDataPoint.denominator).trim() !== '' &&
+    Number.isFinite(Number(latestDataPoint.numerator)) &&
+    Number.isFinite(Number(latestDataPoint.denominator));
+
+  if (
+    !latestDataPoint ||
+    (!hasNumeratorAndDenominator &&
+      (latestDataPoint.actualValue === '' ||
+        latestDataPoint.actualValue === undefined ||
+        latestDataPoint.actualValue === null))
+  ) {
     return {
       status: IndicatorStatus.NO_DATA,
       achievementPercentage: null,
@@ -61,7 +151,9 @@ export const calculateIndicatorMetrics = (
       isLowerBetter,
       isTargetRange,
       formattedActual: 'No submissions',
-      formattedTarget: `${indicator.targetValue ?? 'N/A'} ${indicator.unitOfMeasure || ''}`.trim()
+      formattedTarget: `${indicator.targetValue ?? 'N/A'} ${indicator.unitOfMeasure || ''}`.trim(),
+      appliedThresholds: thresholds,
+      hasCustomThresholds: Boolean(persistedThresholds)
     };
   }
 
@@ -70,7 +162,7 @@ export const calculateIndicatorMetrics = (
   let calculationNote: string | undefined;
   let hasZeroDenominator = false;
 
-  if (latestDataPoint.numerator !== undefined && latestDataPoint.denominator !== undefined) {
+  if (hasNumeratorAndDenominator) {
     const num = Number(latestDataPoint.numerator);
     const den = Number(latestDataPoint.denominator);
 
@@ -86,24 +178,26 @@ export const calculateIndicatorMetrics = (
         formattedActual: `${num} / 0 (Undefined)`,
         formattedTarget: `${indicator.targetValue} ${indicator.unitOfMeasure || ''}`.trim(),
         calculationNote: 'Zero denominator: division by zero is mathematically undefined. Requires review.',
-        hasZeroDenominator: true
+        hasZeroDenominator: true,
+        appliedThresholds: thresholds,
+        hasCustomThresholds: Boolean(persistedThresholds)
       };
     } else {
-      actual = (num / den) * (indicator.dataType === IndicatorDataType.Percentage ? 100 : 1);
+      actual = (num / den) * (normalizedDataType === IndicatorDataType.Percentage ? 100 : 1);
       calculationNote = `Calculated from ${num} / ${den}`;
     }
   } else {
     actual = typeof latestDataPoint.actualValue === 'number'
       ? latestDataPoint.actualValue
-      : parseFloat(String(latestDataPoint.actualValue));
+      : parseFloat(String(latestDataPoint.actualValue).replace(/,/g, ''));
   }
 
   const target = typeof indicator.targetValue === 'number'
     ? indicator.targetValue
-    : parseFloat(String(indicator.targetValue));
+    : parseFloat(String(indicator.targetValue).replace(/,/g, ''));
 
   const baseline = indicator.baselineValue !== undefined && indicator.baselineValue !== '' && indicator.baselineValue !== null
-    ? (typeof indicator.baselineValue === 'number' ? indicator.baselineValue : parseFloat(String(indicator.baselineValue)))
+    ? (typeof indicator.baselineValue === 'number' ? indicator.baselineValue : parseFloat(String(indicator.baselineValue).replace(/,/g, '')))
     : null;
 
   // 4. Non-numeric inputs
@@ -117,7 +211,9 @@ export const calculateIndicatorMetrics = (
       isTargetRange,
       formattedActual: String(latestDataPoint.actualValue),
       formattedTarget: String(indicator.targetValue),
-      calculationNote: 'Non-numeric actual or target value'
+      calculationNote: 'Non-numeric actual or target value',
+      appliedThresholds: thresholds,
+      hasCustomThresholds: Boolean(persistedThresholds)
     };
   }
 
@@ -153,7 +249,7 @@ export const calculateIndicatorMetrics = (
       achievementPct = actual <= 0 ? 100 : Math.max(0, 100 - (actual * 10));
     } else {
       // Reduction calculation
-      achievementPct = ((target - (actual - target)) / target) * 100;
+      achievementPct = Math.max(0, ((target - (actual - target)) / target) * 100);
     }
 
     if (baseline !== null && !isNaN(baseline)) {
@@ -169,7 +265,7 @@ export const calculateIndicatorMetrics = (
     if (target === 0) {
       achievementPct = actual >= 0 ? 100 : 0;
     } else {
-      achievementPct = (actual / target) * 100;
+      achievementPct = Math.max(0, (actual / target) * 100);
     }
 
     if (baseline !== null && !isNaN(baseline)) {
@@ -181,8 +277,7 @@ export const calculateIndicatorMetrics = (
     }
   }
 
-  // 8. Determine Status based on Thresholds
-  const thresholds = indicator.statusThresholds || DEFAULT_STATUS_THRESHOLDS;
+  // 8. Determine Status strictly from Indicator's Configured Thresholds
   let status: IndicatorStatus;
 
   if (achievementPct === null || isNaN(achievementPct)) {
@@ -205,7 +300,9 @@ export const calculateIndicatorMetrics = (
     formattedActual: `${Math.round(actual * 100) / 100} ${indicator.unitOfMeasure || ''}`.trim(),
     formattedTarget: `${target} ${indicator.unitOfMeasure || ''}`.trim(),
     calculationNote,
-    hasZeroDenominator
+    hasZeroDenominator,
+    appliedThresholds: thresholds,
+    hasCustomThresholds: Boolean(persistedThresholds)
   };
 };
 
@@ -253,8 +350,10 @@ export const calculatePortfolioIndex = (
   let onTrackCount = 0;
 
   for (const ind of indicators) {
-    const dps = dataPoints.filter(d => d.indicatorId === ind.id);
-    const latest = dps.length > 0 ? dps[dps.length - 1] : undefined;
+    const dps = dataPoints
+      .filter(d => d.indicatorId === ind.id)
+      .sort((a, b) => new Date(b.collectionDate).getTime() - new Date(a.collectionDate).getTime());
+    const latest = dps[0];
     const metrics = calculateIndicatorMetrics(ind, latest);
 
     if (metrics.achievementPercentage !== null) {

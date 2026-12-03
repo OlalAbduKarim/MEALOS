@@ -303,4 +303,104 @@ describe('Authoritative MEAL Indicator Calculation Engine Tests', () => {
     expect(correctedMetrics.achievementPercentage).toBe(96);
   });
 
+  // 13. Regression: Supabase nullable numerator/denominator (null) must NOT trigger 0/0 NOT_APPLICABLE
+  it('computes RAG status normally when numerator and denominator are null from Supabase', () => {
+    const indicator: Indicator = {
+      id: 'ind_null_ratio',
+      projectId: 'proj_01',
+      name: 'Households Reached',
+      description: '',
+      unitOfMeasure: 'Households',
+      dataType: IndicatorDataType.Numeric,
+      targetValue: 100,
+      directionality: 'higher_is_better',
+      statusThresholds: {} as any // empty JSONB object from DB should safely fall back to 70 / 90
+    };
+
+    const offTrackDp = {
+      id: 'dp_off',
+      indicatorId: 'ind_null_ratio',
+      actualValue: 50,
+      numerator: null as any,
+      denominator: null as any,
+      collectionDate: '2026-07-10'
+    };
+    const offMetrics = calculateIndicatorMetrics(indicator, offTrackDp);
+    expect(offMetrics.status).toBe(IndicatorStatus.OFF_TRACK);
+    expect(offMetrics.achievementPercentage).toBe(50);
+
+    const atRiskDp = { ...offTrackDp, id: 'dp_risk', actualValue: 80 };
+    const riskMetrics = calculateIndicatorMetrics(indicator, atRiskDp);
+    expect(riskMetrics.status).toBe(IndicatorStatus.AT_RISK);
+    expect(riskMetrics.achievementPercentage).toBe(80);
+
+    const onTrackDp = { ...offTrackDp, id: 'dp_on', actualValue: 95 };
+    const onMetrics = calculateIndicatorMetrics(indicator, onTrackDp);
+    expect(onMetrics.status).toBe(IndicatorStatus.ON_TRACK);
+    expect(onMetrics.achievementPercentage).toBe(95);
+  });
+
+  // 14. Regression: lowercase data_type and stringified numeric values
+  it('handles lowercase data_type, numeric strings, and snake_case thresholds', () => {
+    const indicator: Indicator = {
+      id: 'ind_str',
+      projectId: 'proj_01',
+      name: 'ANC Attendance',
+      description: '',
+      unitOfMeasure: '%',
+      dataType: 'percentage' as any,
+      targetValue: '80',
+      statusThresholds: { off_track_less_than: 60, at_risk_less_than: 85 } as any
+    };
+    const dp: DataPoint = {
+      id: 'dp_str',
+      indicatorId: 'ind_str',
+      actualValue: '60',
+      collectionDate: '2026-07-10'
+    };
+    const metrics = calculateIndicatorMetrics(indicator, dp);
+    // 60 / 80 = 75% -> >= 60 and < 85 => At Risk
+    expect(metrics.achievementPercentage).toBe(75);
+    expect(metrics.status).toBe(IndicatorStatus.AT_RISK);
+    expect(metrics.hasCustomThresholds).toBe(true);
+    expect(metrics.appliedThresholds).toEqual({ offTrackLessThan: 60, atRiskLessThan: 85 });
+  });
+
+  // 15. Regression: Custom edited thresholds strictly govern RAG (not 70/90 defaults)
+  it('computes RAG strictly from custom thresholds saved on the indicator instead of 70/90 defaults', () => {
+    const strictIndicator: Indicator = {
+      id: 'ind_custom_1',
+      projectId: 'proj_01',
+      name: 'Custom Lenient Indicator',
+      description: '',
+      unitOfMeasure: 'Units',
+      dataType: IndicatorDataType.Numeric,
+      targetValue: 100,
+      statusThresholds: { offTrackLessThan: 40, atRiskLessThan: 75 }
+    };
+
+    // 50% would be Off Track under 70/90 defaults, but MUST be At Risk under 40/75 custom thresholds
+    const m50 = calculateIndicatorMetrics(strictIndicator, { id: 'd1', indicatorId: 'ind_custom_1', actualValue: 50, collectionDate: '2026-07-10' });
+    expect(m50.status).toBe(IndicatorStatus.AT_RISK);
+    expect(m50.hasCustomThresholds).toBe(true);
+    expect(m50.appliedThresholds).toEqual({ offTrackLessThan: 40, atRiskLessThan: 75 });
+
+    // 78% would be At Risk under 70/90 defaults, but MUST be On Track under 40/75 custom thresholds
+    const m78 = calculateIndicatorMetrics(strictIndicator, { id: 'd2', indicatorId: 'ind_custom_1', actualValue: 78, collectionDate: '2026-07-10' });
+    expect(m78.status).toBe(IndicatorStatus.ON_TRACK);
+
+    // 39% is < 40 -> Off Track
+    const m39 = calculateIndicatorMetrics(strictIndicator, { id: 'd3', indicatorId: 'ind_custom_1', actualValue: 39, collectionDate: '2026-07-10' });
+    expect(m39.status).toBe(IndicatorStatus.OFF_TRACK);
+
+    // 0% Off Track threshold works without reverting to 70% default
+    const zeroOffInd: Indicator = {
+      ...strictIndicator,
+      statusThresholds: { offTrackLessThan: 0, atRiskLessThan: 50 }
+    };
+    const m10 = calculateIndicatorMetrics(zeroOffInd, { id: 'd4', indicatorId: 'ind_custom_1', actualValue: 10, collectionDate: '2026-07-10' });
+    expect(m10.status).toBe(IndicatorStatus.AT_RISK);
+    expect(m10.appliedThresholds).toEqual({ offTrackLessThan: 0, atRiskLessThan: 50 });
+  });
+
 });

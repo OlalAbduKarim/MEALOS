@@ -56,6 +56,12 @@ import RiskRegisterView from './components/features/RiskRegisterView';
 import ReportGeneratorView from './components/features/ReportGeneratorView';
 import AuditTrailView from './components/features/AuditTrailView';
 import UserManagementView from './components/features/UserManagementView';
+import MealWorkspaceView from './components/features/MealWorkspaceView';
+import MealActivityTrackerView from './components/features/MealActivityTrackerView';
+import ProgrammeFlowMapView from './components/features/ProgrammeFlowMapView';
+import PdfExportStudioView from './components/features/PdfExportStudioView';
+import KoboIntegrationView from './components/features/KoboIntegrationView';
+import { recordDocumentVersion } from './services/versionService';
 import { AuthModal } from './components/auth/AuthModal';
 import { accessControl } from './services/authService';
 import { UserRole, UserProfile, Organisation } from './types';
@@ -63,6 +69,11 @@ import { useUnsavedChangesManager, UnsavedChangesContext } from './hooks/useUnsa
 import UnsavedChangesModal from './components/ui/UnsavedChangesModal';
 
 const GLOBAL_VIEWS: FeatureViewType[] = [
+  'meal_workspace',
+  'programme_flow_map',
+  'pdf_studio',
+  'meal_activity_tracker',
+  'kobo_integration',
   'indicator_library', 
   'manage_users', 
   'manage_roles', 
@@ -696,6 +707,10 @@ const App: React.FC = () => {
           setCurrentMainView(null);
           updateHistory('home', null, null);
           break;
+        case 'meal_workspace':
+          setCurrentMainView('meal_workspace');
+          updateHistory('meal_workspace', 'meal_workspace', activeProjectId);
+          break;
         case 'project_home':
           setCurrentMainView(null);
           updateHistory('project_home', null, activeProjectId);
@@ -717,8 +732,8 @@ const App: React.FC = () => {
           updateHistory('learning_collaboration', 'success_stories_repo', activeProjectId);
           break;
         case 'task_project_management':
-          setCurrentMainView('my_tasks');
-          updateHistory('task_project_management', 'my_tasks', activeProjectId);
+          setCurrentMainView('meal_activity_tracker');
+          updateHistory('task_project_management', 'meal_activity_tracker', activeProjectId);
           break;
         case 'admin':
           setCurrentMainView('manage_users');
@@ -770,8 +785,18 @@ const App: React.FC = () => {
       if (!res.success) {
         throw new Error(res.error || "Failed to save indicator to Supabase.");
       }
-      setIndicators(prev => [...prev, newInd]);
-      logAudit({ action: 'CREATE', entityType: 'indicator', entityId: newInd.id, details: `Created indicator: ${newInd.name}`, performedBy: activeRole });
+      const savedInd = res.data || newInd;
+      setIndicators(prev => [savedInd, ...prev]);
+      setPortfolioIndicators(prev => prev.length > 0 ? [savedInd, ...prev] : prev);
+      logAudit({ action: 'CREATE', entityType: 'indicator', entityId: savedInd.id, details: `Created indicator: ${savedInd.name}`, performedBy: activeRole });
+      recordDocumentVersion({
+        organisationId: activeProject.organisationId || currentUser?.organisationId || activeOrgId,
+        projectId: activeProject.id,
+        entityType: 'indicator',
+        entityId: savedInd.id,
+        changeSummary: `Created indicator "${savedInd.name}" (Target: ${savedInd.targetValue} ${savedInd.unitOfMeasure})`,
+        snapshotData: savedInd
+      }).catch(() => {});
     } catch (e: any) { 
       console.warn("Error adding indicator: ", e);
       const msg = e.message || "Failed to add indicator.";
@@ -779,7 +804,7 @@ const App: React.FC = () => {
       throw new Error(msg);
     } 
     finally { setIsLoading(false); }
-  }, [activeProject, activeRole, logAudit]);
+  }, [activeProject, activeRole, currentUser?.organisationId, activeOrgId, logAudit]);
 
   const handleEditIndicator = useCallback(async (updatedIndicatorData: Indicator) => {
     if (!accessControl.canMutateIndicator()) {
@@ -793,8 +818,18 @@ const App: React.FC = () => {
       if (!res.success) {
         throw new Error(res.error || "Failed to update indicator in Supabase.");
       }
-      setIndicators(prev => prev.map(ind => ind.id === updatedIndicatorData.id ? updatedIndicatorData : ind));
-      logAudit({ action: 'UPDATE', entityType: 'indicator', entityId: updatedIndicatorData.id, details: `Updated indicator: ${updatedIndicatorData.name}`, performedBy: activeRole });
+      const savedInd = res.data || updatedIndicatorData;
+      setIndicators(prev => prev.map(ind => ind.id === savedInd.id ? savedInd : ind));
+      setPortfolioIndicators(prev => prev.map(ind => ind.id === savedInd.id ? savedInd : ind));
+      logAudit({ action: 'UPDATE', entityType: 'indicator', entityId: savedInd.id, details: `Updated indicator: ${savedInd.name}`, performedBy: activeRole });
+      recordDocumentVersion({
+        organisationId: activeProject?.organisationId || currentUser?.organisationId || activeOrgId,
+        projectId: savedInd.projectId,
+        entityType: 'indicator',
+        entityId: savedInd.id,
+        changeSummary: `Updated indicator "${savedInd.name}"`,
+        snapshotData: savedInd
+      }).catch(() => {});
     } catch (e: any) { 
       console.warn("Error updating indicator: ", e);
       const msg = e.message || "Failed to update indicator.";
@@ -802,7 +837,7 @@ const App: React.FC = () => {
       throw new Error(msg);
     } 
     finally { setIsLoading(false); }
-  }, [activeRole, logAudit]);
+  }, [activeProject, activeRole, currentUser?.organisationId, activeOrgId, logAudit]);
   
   const handleDeleteIndicator = useCallback(async (indicatorId: string) => {
     if (!accessControl.canMutateIndicator()) {
@@ -1036,55 +1071,79 @@ const App: React.FC = () => {
     if (!activeProjectId) { setError("Active project not available."); throw new Error("Active project not available."); }
     setIsLoading(true); setError(null);
     try {
-      const saveData = { ...data, projectId: activeProjectId, lastUpdated: new Date().toISOString() };
+      const saveData = { ...data, id: data.id || `toc_${activeProjectId}`, projectId: activeProjectId, lastUpdated: new Date().toISOString() };
       const res = await mealApiClient.saveTheoryOfChange(saveData);
       if (!res.success) {
         throw new Error(res.error || "Failed to save Theory of Change data.");
       }
       setActiveTheoryOfChange(saveData);
+      recordDocumentVersion({
+        organisationId: activeProject?.organisationId || currentUser?.organisationId || activeOrgId,
+        projectId: activeProjectId,
+        entityType: 'theory_of_change',
+        entityId: saveData.id,
+        changeSummary: 'Saved Theory of Change update',
+        snapshotData: saveData
+      }).catch(() => {});
     } catch (e: any) { 
       console.warn("Error saving ToC data:", e); 
       setError(e.message || "Failed to save Theory of Change data."); 
       throw e;
     } 
     finally { setIsLoading(false); }
-  }, [activeProjectId]);
+  }, [activeProjectId, activeProject, currentUser?.organisationId, activeOrgId]);
 
   const handleSaveLogFrame = useCallback(async (data: LogFrameFramework) => {
     if (!activeProjectId) { setError("Active project not available."); throw new Error("Active project not available."); }
     setIsLoading(true); setError(null);
     try {
-      const saveData = { ...data, projectId: activeProjectId, lastUpdated: new Date().toISOString() };
+      const saveData = { ...data, id: data.id || `lf_${activeProjectId}`, projectId: activeProjectId, lastUpdated: new Date().toISOString() };
       const res = await mealApiClient.saveLogFrame(saveData);
       if (!res.success) {
         throw new Error(res.error || "Failed to save LogFrame data.");
       }
       setActiveLogFrame(saveData);
+      recordDocumentVersion({
+        organisationId: activeProject?.organisationId || currentUser?.organisationId || activeOrgId,
+        projectId: activeProjectId,
+        entityType: 'logical_framework',
+        entityId: saveData.id,
+        changeSummary: 'Saved Logical Framework matrix update',
+        snapshotData: saveData
+      }).catch(() => {});
     } catch (e: any) { 
       console.warn("Error saving LogFrame data:", e); 
       setError(e.message || "Failed to save LogFrame data."); 
       throw e;
     } 
     finally { setIsLoading(false); }
-  }, [activeProjectId]);
+  }, [activeProjectId, activeProject, currentUser?.organisationId, activeOrgId]);
 
   const handleSaveResultsChain = useCallback(async (data: ResultsChainFramework) => {
     if (!activeProjectId) { setError("Active project not available."); throw new Error("Active project not available."); }
     setIsLoading(true); setError(null);
     try {
-      const saveData = { ...data, projectId: activeProjectId, lastUpdated: new Date().toISOString() };
+      const saveData = { ...data, id: data.id || `rc_${activeProjectId}`, projectId: activeProjectId, lastUpdated: new Date().toISOString() };
       const res = await mealApiClient.saveResultsChain(saveData);
       if (!res.success) {
         throw new Error(res.error || "Failed to save Results Chain data.");
       }
       setActiveResultsChain(saveData);
+      recordDocumentVersion({
+        organisationId: activeProject?.organisationId || currentUser?.organisationId || activeOrgId,
+        projectId: activeProjectId,
+        entityType: 'results_chain',
+        entityId: saveData.id,
+        changeSummary: 'Saved Results Chain update',
+        snapshotData: saveData
+      }).catch(() => {});
     } catch (e: any) { 
       console.warn("Error saving Results Chain data:", e); 
       setError(e.message || "Failed to save Results Chain data."); 
       throw e;
     } 
     finally { setIsLoading(false); }
-  }, [activeProjectId]);
+  }, [activeProjectId, activeProject, currentUser?.organisationId, activeOrgId]);
 
   const handleLoadFrameworkTemplate = useCallback((type: FrameworkTemplateType, templateData: any) => {
     if (!activeProject) {
@@ -1145,6 +1204,8 @@ const App: React.FC = () => {
         {
           id: 'g_general_tools_home', title: 'General Tools',
           buttons: [
+             { id: 'b_global_meal_workspace_home', label: 'MEAL Workspace', icon: <BriefcaseIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('meal_workspace'); setActiveAppScreenTab('meal_workspace'); updateHistory('meal_workspace', 'meal_workspace', null); }), tooltip: 'Central Organisation & Project MEAL Workspace' },
+             { id: 'b_global_activity_tracker_home', label: 'Activity Tracker', icon: <CalendarIcon className="w-5 h-5 mb-1 text-amber-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('meal_activity_tracker'); setActiveAppScreenTab('home'); updateHistory('home', 'meal_activity_tracker', null); }), tooltip: 'Organisation MEAL Activity & Deadline Tracker' },
              { id: 'b_global_indicator_lib_home', label: 'Indicator Library', icon: <BookOpenIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('indicator_library'); setActiveAppScreenTab('home'); updateHistory('home', 'indicator_library', null); }), tooltip: 'View all indicators across all projects' },
              { id: 'b_global_multi_proj_dash_home', label: 'Multi-Project View', icon: <CollectionIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('multi_project_dashboard'); setActiveAppScreenTab('home'); updateHistory('home', 'multi_project_dashboard', null); }), tooltip: 'Compare indicators across multiple projects' },
              { id: 'b_global_evaluations_home', label: 'Evaluations', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('evaluation_management'); setActiveAppScreenTab('home'); updateHistory('home', 'evaluation_management', null); }), tooltip: 'Portfolio evaluation studies (OECD-DAC)' },
@@ -1156,11 +1217,26 @@ const App: React.FC = () => {
             id: 'g_system_access_home', title: 'System Admin',
              buttons: [
                 { id: 'b_admin_users_home', label: 'Users & Roles', icon: <UsersIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setActiveAppScreenTab('admin'); setCurrentMainView('manage_users'); updateHistory('admin', 'manage_users', null); }), tooltip: 'Manage system users and roles (Admin)' },
-                { id: 'b_app_settings_home', label: 'System Settings', icon: <SettingsIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setActiveAppScreenTab('admin'); setCurrentMainView('localization_settings'); updateHistory('admin', 'localization_settings', null); }), tooltip: 'Global application settings (e.g. localization, audit trail) (Admin)' },
+                { id: 'b_admin_kobo_home', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600"/>, onClick: () => confirmNavigation(() => { setActiveAppScreenTab('meal_workspace'); setCurrentMainView('kobo_integration'); updateHistory('meal_workspace', 'kobo_integration', null); }), tooltip: 'KoboToolbox & KoboCollect Integration Settings' },
              ]
          }] : [])
       ]
     },
+    {
+      id: 'meal_workspace', title: 'MEAL Workspace', icon: <BriefcaseIcon />,
+      groups: [
+        {
+          id: 'g_mw_hub_home', title: 'Central Workspace',
+          buttons: [
+            { id: 'b_mw_open_home', label: 'Workspace Hub', icon: <BriefcaseIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('meal_workspace'); setActiveAppScreenTab('meal_workspace'); updateHistory('meal_workspace', 'meal_workspace', null); }), tooltip: 'Organisation & 16-Section Project MEAL Workspace' },
+            { id: 'b_mw_flow_home', label: 'Flow Map', icon: <ShareIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('programme_flow_map'); setActiveAppScreenTab('meal_workspace'); updateHistory('meal_workspace', 'programme_flow_map', null); }), tooltip: 'Interactive Programme Flow Map' },
+            { id: 'b_mw_pdf_home', label: 'PDF Studio', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('pdf_studio'); setActiveAppScreenTab('meal_workspace'); updateHistory('meal_workspace', 'pdf_studio', null); }), tooltip: 'Professional PDF Dossier & Report Generator' },
+            { id: 'b_mw_tracker_home', label: 'Activity Tracker', icon: <CalendarIcon className="w-5 h-5 mb-1 text-amber-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('meal_activity_tracker'); setActiveAppScreenTab('meal_workspace'); updateHistory('meal_workspace', 'meal_activity_tracker', null); }), tooltip: 'MEAL Activity Scheduler & Calendar' },
+            { id: 'b_mw_kobo_home', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('kobo_integration'); setActiveAppScreenTab('meal_workspace'); updateHistory('meal_workspace', 'kobo_integration', null); }), tooltip: 'KoboToolbox & KoboCollect Integration' },
+          ]
+        }
+      ]
+    }
   ], [handleOpenModal, setCurrentMainView, setActiveAppScreenTab, confirmNavigation, updateHistory, canManageProjects, isAdminUser]);
 
   const projectScreenRibbonTabs = useMemo((): RibbonTabConfig[] => {
@@ -1174,6 +1250,21 @@ const App: React.FC = () => {
     const isProjectContext = !!activeProject; 
 
     return [
+      {
+        id: 'meal_workspace', title: 'MEAL Workspace', icon: <BriefcaseIcon />,
+        groups: [
+          {
+            id: 'g_mw_project', title: 'Central Workspace',
+            buttons: [
+              { id: 'b_mw_hub', label: 'MEAL Hub', icon: <BriefcaseIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: createViewSetter('meal_workspace'), tooltip: 'Open Organisation & 16-Section Project MEAL Workspace' },
+              { id: 'b_mw_flow', label: 'Flow Map', icon: <ShareIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('programme_flow_map'), tooltip: 'Interactive Visual Programme Flow Diagram' },
+              { id: 'b_mw_pdf', label: 'PDF Export', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: createViewSetter('pdf_studio'), tooltip: 'Export Professional Dossiers, Frameworks & Reports to PDF' },
+              { id: 'b_mw_activities', label: 'Activity Tracker', icon: <CalendarIcon className="w-5 h-5 mb-1 text-amber-600"/>, onClick: createViewSetter('meal_activity_tracker'), tooltip: 'MEAL Activity Tracker & Calendar' },
+              { id: 'b_mw_kobo', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600"/>, onClick: createViewSetter('kobo_integration'), tooltip: 'KoboToolbox & KoboCollect Integration' },
+            ]
+          }
+        ]
+      },
       { 
         id: 'project_home', title: 'Project Space', icon: <BriefcaseIcon />,
         groups: [
@@ -1210,6 +1301,7 @@ const App: React.FC = () => {
               { id: 'b_f_logframe', label: 'LogFrame', icon: <FrameworkIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('logframe_designer'), tooltip: 'Design or view Logistical Framework', disabled: !isProjectContext },
               { id: 'b_f_toc', label: 'ToC Editor', icon: <LightBulbIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('toc_designer'), tooltip: 'Design or view Theory of Change', disabled: !isProjectContext },
               { id: 'b_f_results_framework', label: 'Results Chain', icon: <ShareIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('results_framework_designer'), tooltip: 'Design or view Results Chain', disabled: !isProjectContext },
+              { id: 'b_f_programme_flow', label: 'Flow Map', icon: <ShareIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('programme_flow_map'), tooltip: 'Interactive Programme Flow Map & Gap Diagnostics' },
               { id: 'b_f_risk_register', label: 'Risk Register', icon: <ShieldCheckIcon className="w-5 h-5 mb-1 text-amber-500"/>, onClick: createViewSetter('risk_register'), tooltip: '5x5 Risk matrix, mitigations & early warning triggers', disabled: !isProjectContext },
             ]
           }
@@ -1296,6 +1388,7 @@ const App: React.FC = () => {
             {
                 id: 'g_tpm_tasks', title: 'Tasks & Milestones',
                 buttons: [
+                    { id: 'b_tpm_activity_tracker', label: 'MEAL Activity Tracker', icon: <CalendarIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: createViewSetter('meal_activity_tracker'), tooltip: 'Create, assign, and track MEAL activities with calendar & overdue alerts' },
                     { id: 'b_tpm_my_tasks', label: 'My Tasks', icon: <ClipboardListIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('my_tasks'), tooltip: 'View tasks assigned to you' }, 
                     { id: 'b_tpm_project_tasks', label: 'Project Tasks', icon: <CalendarIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('project_tasks'), tooltip: 'Activity scheduling, timelines for this project', disabled: !isProjectContext },
                 ]
@@ -1324,6 +1417,7 @@ const App: React.FC = () => {
                 buttons: [ 
                     { id: 'b_admin_localization', label: 'Localization', icon: <GlobeAltIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('localization_settings'), tooltip: 'Multi-language and localization settings' },
                     { id: 'b_admin_api_mgt', label: 'API Management', icon: <CodeBracketIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('api_management'), tooltip: 'Manage API access for integrations' },
+                    { id: 'b_admin_kobo_proj', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600" />, onClick: createViewSetter('kobo_integration'), tooltip: 'KoboToolbox & KoboCollect Integration Settings' },
                 ]
             }
         ]
@@ -1401,6 +1495,85 @@ const App: React.FC = () => {
     // Handle specific implemented views
     if (activeProject || (currentMainView && GLOBAL_VIEWS.includes(currentMainView))) { 
         switch(currentMainView) {
+            case 'meal_workspace':
+                return (
+                  <MealWorkspaceView
+                    organisation={currentOrganisation}
+                    organisations={organisations}
+                    projects={projects}
+                    activeProject={activeProject}
+                    projectIndicators={projectIndicators}
+                    projectDataPoints={dataPoints}
+                    theoryOfChange={activeTheoryOfChange}
+                    logFrame={activeLogFrame}
+                    resultsChain={activeResultsChain}
+                    successStories={successStories}
+                    lessonsLearned={lessonsLearned}
+                    onSelectProject={handleSelectProject}
+                    onNavigateView={(view) => {
+                      confirmNavigation(() => {
+                        setCurrentMainView(view);
+                        updateHistory(activeAppScreenTab, view, activeProjectId);
+                      });
+                    }}
+                    onOpenModal={handleOpenModal}
+                    onOrganisationUpdated={(updatedOrg) => setCurrentOrganisation(updatedOrg)}
+                    onSwitchOrganisationPlatformAdmin={handleOrgChange}
+                    onSaveTheoryOfChange={handleSaveTheoryOfChange}
+                    onSaveLogFrame={handleSaveLogFrame}
+                    onSaveResultsChain={handleSaveResultsChain}
+                    onEditIndicatorDirect={handleEditIndicator}
+                  />
+                );
+            case 'meal_activity_tracker':
+                return (
+                  <MealActivityTrackerView
+                    projects={projects}
+                    activeProject={activeProject}
+                    indicators={portfolioIndicators.length > 0 ? portfolioIndicators : indicators}
+                    onSelectProject={handleSelectProject}
+                  />
+                );
+            case 'programme_flow_map':
+                return (
+                  <ProgrammeFlowMapView
+                    projects={projects}
+                    activeProject={activeProject}
+                    activeIndicators={projectIndicators}
+                    activeDataPoints={dataPoints}
+                    onSelectProject={handleSelectProject}
+                    onNavigateView={(view) => {
+                      confirmNavigation(() => {
+                        setCurrentMainView(view);
+                        updateHistory(activeAppScreenTab, view, activeProjectId);
+                      });
+                    }}
+                    onOpenModal={handleOpenModal}
+                  />
+                );
+            case 'pdf_studio':
+                return (
+                  <PdfExportStudioView
+                    organisation={currentOrganisation}
+                    projects={projects}
+                    activeProject={activeProject}
+                  />
+                );
+            case 'kobo_integration':
+                return (
+                  <KoboIntegrationView
+                    organisation={currentOrganisation}
+                    projects={projects}
+                    activeProject={activeProject}
+                    onSelectProject={handleSelectProject}
+                    onNavigateView={(view) => {
+                      confirmNavigation(() => {
+                        setCurrentMainView(view);
+                        updateHistory(activeAppScreenTab, view, activeProjectId);
+                      });
+                    }}
+                  />
+                );
             // Data Lifecycle & Collection
             case 'form_builder':
                 return <FormBuilderView activeProject={activeProject} projectIndicators={projectIndicators} onNavigateToSubmissions={() => setCurrentMainView('form_submissions')} />;
@@ -1437,7 +1610,18 @@ const App: React.FC = () => {
             case 'generate_report':
             case 'report_templates':
             case 'export_visuals':
-                return <ReportGeneratorView activeProject={activeProject} projectIndicators={projectIndicators} allDataPoints={dataPoints} successStories={successStories} />;
+                return (
+                  <ReportGeneratorView
+                    activeProject={activeProject}
+                    projectIndicators={projectIndicators}
+                    allDataPoints={dataPoints}
+                    successStories={successStories}
+                    onOpenPdfStudio={() => confirmNavigation(() => {
+                      setCurrentMainView('pdf_studio');
+                      updateHistory(activeAppScreenTab, 'pdf_studio', activeProjectId);
+                    })}
+                  />
+                );
 
             // Frameworks & Risk
             case 'logframe_designer':
@@ -1497,6 +1681,90 @@ const App: React.FC = () => {
         }
     }
     // Global views (can be accessed with or without an active project)
+    if (currentMainView === 'meal_workspace') {
+      return (
+        <MealWorkspaceView
+          organisation={currentOrganisation}
+          organisations={organisations}
+          projects={projects}
+          activeProject={activeProject}
+          projectIndicators={projectIndicators}
+          projectDataPoints={dataPoints}
+          theoryOfChange={activeTheoryOfChange}
+          logFrame={activeLogFrame}
+          resultsChain={activeResultsChain}
+          successStories={successStories}
+          lessonsLearned={lessonsLearned}
+          onSelectProject={handleSelectProject}
+          onNavigateView={(view) => {
+            confirmNavigation(() => {
+              setCurrentMainView(view);
+              updateHistory(activeAppScreenTab, view, activeProjectId);
+            });
+          }}
+          onOpenModal={handleOpenModal}
+          onOrganisationUpdated={(updatedOrg) => setCurrentOrganisation(updatedOrg)}
+          onSwitchOrganisationPlatformAdmin={handleOrgChange}
+          onSaveTheoryOfChange={handleSaveTheoryOfChange}
+          onSaveLogFrame={handleSaveLogFrame}
+          onSaveResultsChain={handleSaveResultsChain}
+          onEditIndicatorDirect={handleEditIndicator}
+        />
+      );
+    }
+    if (currentMainView === 'meal_activity_tracker') {
+      return (
+        <MealActivityTrackerView
+          projects={projects}
+          activeProject={activeProject}
+          indicators={portfolioIndicators.length > 0 ? portfolioIndicators : indicators}
+          onSelectProject={handleSelectProject}
+        />
+      );
+    }
+    if (currentMainView === 'programme_flow_map') {
+      return (
+        <ProgrammeFlowMapView
+          projects={projects}
+          activeProject={activeProject}
+          activeIndicators={projectIndicators}
+          activeDataPoints={dataPoints}
+          onSelectProject={handleSelectProject}
+          onNavigateView={(view) => {
+            confirmNavigation(() => {
+              setCurrentMainView(view);
+              updateHistory(activeAppScreenTab, view, activeProjectId);
+            });
+          }}
+          onOpenModal={handleOpenModal}
+        />
+      );
+    }
+    if (currentMainView === 'pdf_studio') {
+      return (
+        <PdfExportStudioView
+          organisation={currentOrganisation}
+          projects={projects}
+          activeProject={activeProject}
+        />
+      );
+    }
+    if (currentMainView === 'kobo_integration') {
+      return (
+        <KoboIntegrationView
+          organisation={currentOrganisation}
+          projects={projects}
+          activeProject={activeProject}
+          onSelectProject={handleSelectProject}
+          onNavigateView={(view) => {
+            confirmNavigation(() => {
+              setCurrentMainView(view);
+              updateHistory(activeAppScreenTab, view, activeProjectId);
+            });
+          }}
+        />
+      );
+    }
     if (currentMainView === 'indicator_library') {
       return isPortfolioLoading ? (
         <div className="p-12 text-center bg-white rounded-lg border border-neutral-200 m-6">

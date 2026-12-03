@@ -1,6 +1,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { DataPoint, IndicatorDataType, Indicator } from '../types';
+import { normalizeIndicatorDataType } from '../utils/mneUtils';
 import Modal from './ui/Modal';
 import Input from './ui/Input';
 import Textarea from './ui/Textarea';
@@ -14,6 +15,7 @@ interface DataPointFormProps {
 }
 
 const DataPointForm: React.FC<DataPointFormProps> = ({ isOpen, onClose, onSubmit, indicator }) => {
+  const normalizedDataType = normalizeIndicatorDataType(indicator.dataType);
   const getInitialState = () => {
     const initialTags: Record<string, string | number> = {};
     if (indicator.disaggregationCategories) {
@@ -61,7 +63,7 @@ const DataPointForm: React.FC<DataPointFormProps> = ({ isOpen, onClose, onSubmit
     setFormError(null);
     let finalActualValue: string | number = formData.actualValue;
 
-    if (indicator.dataType === IndicatorDataType.Numeric || indicator.dataType === IndicatorDataType.Percentage) {
+    if (normalizedDataType === IndicatorDataType.Numeric || normalizedDataType === IndicatorDataType.Percentage) {
         finalActualValue = parseFloat(formData.actualValue as string);
         if (isNaN(finalActualValue)) {
             setFormError("Actual value must be a valid number for this indicator type.");
@@ -76,7 +78,7 @@ const DataPointForm: React.FC<DataPointFormProps> = ({ isOpen, onClose, onSubmit
             setFormError(`Actual value (${finalActualValue}) cannot be greater than the maximum value (${indicator.maxValue}).`);
             return;
         }
-        if (indicator.dataType === IndicatorDataType.Percentage) {
+        if (normalizedDataType === IndicatorDataType.Percentage) {
             if (finalActualValue < 0 || finalActualValue > 100) {
                  setFormError("Percentage value must be between 0 and 100.");
                  return;
@@ -118,13 +120,13 @@ const DataPointForm: React.FC<DataPointFormProps> = ({ isOpen, onClose, onSubmit
             {formError}
           </div>
         )}
-        {indicator.dataType === IndicatorDataType.Numeric && (
+        {normalizedDataType === IndicatorDataType.Numeric && (
           <Input label="Actual Value (Numeric)" id="actualValue" name="actualValue" type="number" step="any" value={formData.actualValue as string} onChange={handleChange} required />
         )}
-        {indicator.dataType === IndicatorDataType.Percentage && (
+        {normalizedDataType === IndicatorDataType.Percentage && (
           <Input label="Actual Value (Percentage 0-100)" id="actualValue" name="actualValue" type="number" step="any" min="0" max="100" value={formData.actualValue as string} onChange={handleChange} required />
         )}
-        {indicator.dataType === IndicatorDataType.Text && (
+        {normalizedDataType === IndicatorDataType.Text && (
           <Input label="Actual Value (Text)" id="actualValue" name="actualValue" type="text" value={formData.actualValue as string} onChange={handleChange} required />
         )}
 

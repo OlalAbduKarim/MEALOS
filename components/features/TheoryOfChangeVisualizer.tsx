@@ -6,6 +6,8 @@ import Card from '../ui/Card';
 import Button from '../ui/Button';
 import Textarea from '../ui/Textarea';
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges';
+import DocumentVersionHistoryDrawer from '../ui/DocumentVersionHistoryDrawer';
+import { accessControl } from '../../services/authService';
 
 interface TheoryOfChangeVisualizerProps {
   activeProject: Project | null;
@@ -42,6 +44,7 @@ const TheoryOfChangeVisualizer: React.FC<TheoryOfChangeVisualizerProps> = ({ act
   });
   const [internalLoading, setInternalLoading] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle');
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const { setIsDirty } = useUnsavedChanges();
 
   useEffect(() => {
@@ -122,6 +125,9 @@ const TheoryOfChangeVisualizer: React.FC<TheoryOfChangeVisualizerProps> = ({ act
           <div className="flex items-center gap-3">
             {saveStatus === 'saved' && <span className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded">Saved</span>}
             {saveStatus === 'failed' && <span className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-1 rounded">Save failed</span>}
+            <Button variant="secondary" onClick={() => setIsHistoryOpen(true)} disabled={isOverallLoading}>
+              Version History
+            </Button>
             <Button onClick={handleSave} disabled={isOverallLoading}>
               {isOverallLoading ? 'Saving...' : 'Save ToC Data'}
             </Button>
@@ -166,6 +172,19 @@ const TheoryOfChangeVisualizer: React.FC<TheoryOfChangeVisualizerProps> = ({ act
           <Textarea label="Overall Assumptions (Optional)" value={editableData.assumptions || ''} onChange={(e) => handleChange('assumptions', e.target.value)} rows={3} placeholder="e.g., Political stability remains&#10;Community participates actively"/>
         </div>
       </Card>
+      <DocumentVersionHistoryDrawer
+        isOpen={isHistoryOpen}
+        onClose={() => setIsHistoryOpen(false)}
+        entityType="theory_of_change"
+        entityId={frameworkData?.id || `toc_${activeProject.id}`}
+        entityTitle={`${activeProject.name} — Theory of Change`}
+        currentLiveSnapshot={frameworkData}
+        canRestore={accessControl.canMutateIndicator()}
+        onRestoreSnapshot={async (snap) => {
+          await onSaveFramework({ ...snap, projectId: activeProject.id } as TheoryOfChangeFramework);
+          return true;
+        }}
+      />
     </div>
   );
 };

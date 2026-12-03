@@ -14,7 +14,7 @@ const Badge: React.FC<BadgeProps> = ({ children, colorScheme = 'gray', className
   const colors = {
     blue: 'bg-blue-100 text-blue-800',
     green: 'bg-green-100 text-green-800',
-    yellow: 'bg-yellow-100 text-yellow-800',
+    yellow: 'bg-amber-100 text-amber-800',
     red: 'bg-red-100 text-red-800',
     purple: 'bg-purple-100 text-purple-800',
     gray: 'bg-neutral-200 text-neutral-800',

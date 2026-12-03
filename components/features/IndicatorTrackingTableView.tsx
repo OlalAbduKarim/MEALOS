@@ -1,7 +1,7 @@
 
 import React, { useMemo, useState } from 'react';
 import { Indicator, DataPoint, IndicatorDataType, IndicatorStatus } from '../../types';
-import { getIndicatorStatus } from '../../utils/mneUtils';
+import { calculateIndicatorMetrics, normalizeIndicatorDataType } from '../../utils/mneUtils';
 import ProgressBar from '../ui/ProgressBar';
 import Badge from '../ui/Badge';
 import { TableCellsIcon, CheckCircleIcon, ExclamationCircleIcon, XCircleIcon } from '../../constants';
@@ -24,9 +24,11 @@ interface FormattedIndicatorData {
   targetValue: string | number;
   latestActualValue: string | number;
   latestCollectionDate: string;
+  latestCollectionTimestamp: number | null;
   status: IndicatorStatus;
   percentageAchieved: number | null; // Null if not applicable
   dataType: IndicatorDataType;
+  thresholdsLabel: string;
 }
 
 
@@ -37,26 +39,22 @@ const IndicatorTrackingTableView: React.FC<IndicatorTrackingTableViewProps> = ({
     return projectIndicators.map(indicator => {
       const latestDataPoint = allDataPoints
         .filter(dp => dp.indicatorId === indicator.id)
-        .sort((a, b) => new Date(b.collectionDate).getTime() - new Date(a.collectionDate).getTime())[0];
+        .sort((a, b) => {
+          const timeA = new Date(a.collectionDate).getTime();
+          const timeB = new Date(b.collectionDate).getTime();
+          return (Number.isFinite(timeB) ? timeB : 0) - (Number.isFinite(timeA) ? timeA : 0);
+        })[0];
 
-      const status = getIndicatorStatus(indicator, latestDataPoint);
-      let percentageAchieved: number | null = null;
+      const normalizedType = normalizeIndicatorDataType(indicator.dataType);
+      const metrics = calculateIndicatorMetrics(indicator, latestDataPoint);
+      const latestTimestamp = latestDataPoint ? new Date(latestDataPoint.collectionDate).getTime() : NaN;
 
-      if (latestDataPoint && (indicator.dataType === IndicatorDataType.Numeric || indicator.dataType === IndicatorDataType.Percentage)) {
-        const actual = typeof latestDataPoint.actualValue === 'string' ? parseFloat(latestDataPoint.actualValue) : latestDataPoint.actualValue;
-        const target = typeof indicator.targetValue === 'string' ? parseFloat(indicator.targetValue) : indicator.targetValue;
+      const thresholdsLabel = normalizedType === IndicatorDataType.Text
+        ? 'Qualitative'
+        : metrics.appliedThresholds
+        ? `<${metrics.appliedThresholds.offTrackLessThan}% Red · <${metrics.appliedThresholds.atRiskLessThan}% Amber · ≥${metrics.appliedThresholds.atRiskLessThan}% Green${metrics.hasCustomThresholds ? '' : ' (Default)'}`
+        : 'N/A';
 
-        if (typeof actual === 'number' && typeof target === 'number' && !isNaN(actual) && !isNaN(target)) {
-          if (indicator.dataType === IndicatorDataType.Percentage) {
-            percentageAchieved = actual; // Actual value is already the percentage
-          } else if (target !== 0) {
-            percentageAchieved = (actual / target) * 100;
-          } else { // target is 0 for numeric
-            percentageAchieved = actual === 0 ? 100 : 0; // Or some other logic for 0 target
-          }
-        }
-      }
-      
       return {
         id: indicator.id,
         name: indicator.name,
@@ -64,12 +62,28 @@ const IndicatorTrackingTableView: React.FC<IndicatorTrackingTableViewProps> = ({
         targetValue: indicator.targetValue,
         latestActualValue: latestDataPoint?.actualValue ?? 'N/A',
         latestCollectionDate: latestDataPoint ? new Date(latestDataPoint.collectionDate).toLocaleDateString() : 'N/A',
-        status,
-        percentageAchieved,
-        dataType: indicator.dataType,
+        latestCollectionTimestamp: Number.isFinite(latestTimestamp) ? latestTimestamp : null,
+        status: metrics.status,
+        percentageAchieved: metrics.achievementPercentage,
+        dataType: normalizedType,
+        thresholdsLabel,
       };
     });
   }, [projectIndicators, allDataPoints]);
+
+  const ragSummary = useMemo(() => {
+    let onTrack = 0;
+    let atRisk = 0;
+    let offTrack = 0;
+    let noData = 0;
+    for (const item of formattedData) {
+      if (item.status === IndicatorStatus.ON_TRACK) onTrack++;
+      else if (item.status === IndicatorStatus.AT_RISK) atRisk++;
+      else if (item.status === IndicatorStatus.OFF_TRACK) offTrack++;
+      else noData++;
+    }
+    return { onTrack, atRisk, offTrack, noData };
+  }, [formattedData]);
 
   const sortedData = useMemo(() => {
     let sortableItems = [...formattedData];
@@ -80,22 +94,21 @@ const IndicatorTrackingTableView: React.FC<IndicatorTrackingTableViewProps> = ({
 
         let comparison = 0;
 
-        if (sortConfig.key === 'latestCollectionDate') {
-          // Handle 'N/A' dates: sort them to the end for ascending, beginning for descending
-          if (valA === 'N/A' && valB !== 'N/A') {
-            comparison = 1;
-          } else if (valA !== 'N/A' && valB === 'N/A') {
-            comparison = -1;
-          } else if (valA === 'N/A' && valB === 'N/A') {
-            comparison = 0;
-          } else if (typeof valA === 'string' && typeof valB === 'string') {
-            // Both are valid date strings
-            const dateA = new Date(valA);
-            const dateB = new Date(valB);
-            comparison = dateA.getTime() - dateB.getTime();
-          }
+        if (sortConfig.key === 'status') {
+          const order: IndicatorStatus[] = [
+            IndicatorStatus.ON_TRACK,
+            IndicatorStatus.AT_RISK,
+            IndicatorStatus.OFF_TRACK,
+            IndicatorStatus.NO_DATA,
+            IndicatorStatus.NOT_APPLICABLE
+          ];
+          comparison = order.indexOf(valA as IndicatorStatus) - order.indexOf(valB as IndicatorStatus);
+        } else if (sortConfig.key === 'latestCollectionDate') {
+          if (a.latestCollectionTimestamp === null && b.latestCollectionTimestamp !== null) comparison = 1;
+          else if (a.latestCollectionTimestamp !== null && b.latestCollectionTimestamp === null) comparison = -1;
+          else if (a.latestCollectionTimestamp === null && b.latestCollectionTimestamp === null) comparison = 0;
+          else comparison = (a.latestCollectionTimestamp || 0) - (b.latestCollectionTimestamp || 0);
         } else if (sortConfig.key === 'percentageAchieved') {
-          // Handle nulls for percentageAchieved: nulls sort before numbers
           if (valA === null && valB !== null) comparison = -1;
           else if (valA !== null && valB === null) comparison = 1;
           else if (valA === null && valB === null) comparison = 0;
@@ -104,11 +117,8 @@ const IndicatorTrackingTableView: React.FC<IndicatorTrackingTableViewProps> = ({
           comparison = valA - valB;
         } else if (typeof valA === 'string' && typeof valB === 'string') {
           comparison = valA.localeCompare(valB);
-        } else if (sortConfig.key === 'status') {
-           const order: IndicatorStatus[] = [IndicatorStatus.ON_TRACK, IndicatorStatus.AT_RISK, IndicatorStatus.OFF_TRACK, IndicatorStatus.NO_DATA, IndicatorStatus.NOT_APPLICABLE];
-           comparison = order.indexOf(valA as IndicatorStatus) - order.indexOf(valB as IndicatorStatus);
         }
-        
+
         return sortConfig.direction === 'ascending' ? comparison : comparison * -1;
       });
     }
@@ -143,6 +153,19 @@ const IndicatorTrackingTableView: React.FC<IndicatorTrackingTableViewProps> = ({
     return <Badge colorScheme={colorScheme} icon={icon}>{status}</Badge>;
   };
 
+  const formatCellValue = (val: string | number, dataType: IndicatorDataType) => {
+    if (typeof val === 'number') {
+      return `${val.toLocaleString()}${dataType === IndicatorDataType.Percentage ? '%' : ''}`;
+    }
+    if (dataType !== IndicatorDataType.Text && val !== 'N/A') {
+      const parsed = Number(String(val).replace(/,/g, ''));
+      if (String(val).trim() !== '' && Number.isFinite(parsed)) {
+        return `${parsed.toLocaleString()}${dataType === IndicatorDataType.Percentage ? '%' : ''}`;
+      }
+    }
+    return val;
+  };
+
   if (projectIndicators.length === 0) {
     return (
       <div className="p-6 bg-white rounded-lg shadow-md text-center">
@@ -153,11 +176,23 @@ const IndicatorTrackingTableView: React.FC<IndicatorTrackingTableViewProps> = ({
 
   return (
     <div className="p-4 sm:p-6 bg-white rounded-lg shadow-md">
-      <h2 className="text-2xl font-semibold text-primary-dark mb-1 flex items-center">
-        <TableCellsIcon className="w-7 h-7 mr-3 text-primary"/>
-        Indicator Tracking Table
-      </h2>
-      {activeProjectName && <p className="text-md text-neutral-600 mb-6">Project: {activeProjectName}</p>}
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-6">
+        <div>
+          <h2 className="text-2xl font-semibold text-primary-dark mb-1 flex items-center">
+            <TableCellsIcon className="w-7 h-7 mr-3 text-primary"/>
+            Indicator Tracking Table
+          </h2>
+          {activeProjectName && <p className="text-md text-neutral-600">Project: {activeProjectName}</p>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+          <Badge colorScheme="green" icon={<CheckCircleIcon />} size="sm">On Track: {ragSummary.onTrack}</Badge>
+          <Badge colorScheme="yellow" icon={<ExclamationCircleIcon />} size="sm">At Risk: {ragSummary.atRisk}</Badge>
+          <Badge colorScheme="red" icon={<XCircleIcon />} size="sm">Off Track: {ragSummary.offTrack}</Badge>
+          {ragSummary.noData > 0 && (
+            <Badge colorScheme="gray" size="sm">No Data: {ragSummary.noData}</Badge>
+          )}
+        </div>
+      </div>
       
       <div className="overflow-x-auto custom-scrollbar">
         <table className="min-w-full divide-y divide-neutral-200 border border-neutral-200">
@@ -186,17 +221,24 @@ const IndicatorTrackingTableView: React.FC<IndicatorTrackingTableViewProps> = ({
           <tbody className="bg-white divide-y divide-neutral-200">
             {sortedData.map((item) => (
               <tr key={item.id} className="hover:bg-neutral-50 transition-colors">
-                <td className="px-4 py-3 whitespace-normal text-sm font-medium text-neutral-900 max-w-xs">{item.name}</td>
+                <td className="px-4 py-3 whitespace-normal text-sm font-medium text-neutral-900 max-w-xs">
+                  <div>{item.name}</div>
+                  {item.dataType !== IndicatorDataType.Text && (
+                    <div className="text-[11px] font-normal text-neutral-500 mt-0.5">
+                      Thresholds: {item.thresholdsLabel}
+                    </div>
+                  )}
+                </td>
                 <td className="px-4 py-3 whitespace-nowrap text-sm text-neutral-500">{item.unitOfMeasure}</td>
-                <td className="px-4 py-3 whitespace-nowrap text-sm text-neutral-500 text-right">{typeof item.targetValue === 'number' ? item.targetValue.toLocaleString() : item.targetValue}</td>
-                <td className="px-4 py-3 whitespace-nowrap text-sm text-neutral-500 text-right">{typeof item.latestActualValue === 'number' ? item.latestActualValue.toLocaleString() : item.latestActualValue}</td>
+                <td className="px-4 py-3 whitespace-nowrap text-sm text-neutral-500 text-right">{formatCellValue(item.targetValue, item.dataType)}</td>
+                <td className="px-4 py-3 whitespace-nowrap text-sm text-neutral-500 text-right">{formatCellValue(item.latestActualValue, item.dataType)}</td>
                 <td className="px-4 py-3 whitespace-nowrap text-sm text-neutral-500">{item.latestCollectionDate}</td>
                 <td className="px-4 py-3 whitespace-nowrap text-sm">{getStatusBadge(item.status)}</td>
-                <td className="px-4 py-3 whitespace-nowrap text-sm text-neutral-500">
-                  {item.percentageAchieved !== null && item.status !== IndicatorStatus.NOT_APPLICABLE && item.status !== IndicatorStatus.NO_DATA && (item.dataType === IndicatorDataType.Numeric || item.dataType === IndicatorDataType.Percentage) ? (
+                <td className="px-4 py-3 whitespace-nowrap text-sm text-neutral-500 min-w-[130px]">
+                  {item.percentageAchieved !== null && item.status !== IndicatorStatus.NOT_APPLICABLE && item.status !== IndicatorStatus.NO_DATA && item.dataType !== IndicatorDataType.Text ? (
                     <ProgressBar 
-                        value={typeof item.latestActualValue === 'number' ? item.latestActualValue : 0} 
-                        max={typeof item.targetValue === 'number' && item.targetValue !== 0 ? item.targetValue : 100} // Ensure max is not 0 for ProgressBar unless actual is 0
+                        value={item.percentageAchieved} 
+                        max={100}
                         status={item.status} 
                     />
                   ) : (

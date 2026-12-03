@@ -270,7 +270,9 @@ describe('Scoped & Paginated Supabase Loading', () => {
           id: 'dp_new',
           indicator_id: 'ind_1',
           project_id: 'proj_oak_1',
-          actual_value: 45,
+          actual_value: '45',
+          numerator: null,
+          denominator: null,
           collection_date: '2026-07-10',
           verification_status: 'verified',
           tags: {}
@@ -298,6 +300,110 @@ describe('Scoped & Paginated Supabase Loading', () => {
       actual_value: 45
     });
     expect(res.data?.projectId).toBe('proj_oak_1');
+    expect(res.data?.actualValue).toBe(45);
+    expect(res.data?.numerator).toBeUndefined();
+    expect(res.data?.denominator).toBeUndefined();
+  });
+
+  it('getIndicatorsPage preserves persisted thresholds and leaves empty status_thresholds undefined', async () => {
+    const mockFrom = createSupabaseQueryMock({
+      data: [
+        {
+          id: 'ind_norm',
+          project_id: 'proj_oak_1',
+          name: 'Clinic Visits',
+          description: 'Total visits',
+          unit_of_measure: 'Visits',
+          data_type: 'numeric',
+          target_value: '100',
+          baseline_value: '20',
+          status_thresholds: {}
+        },
+        {
+          id: 'ind_custom',
+          project_id: 'proj_oak_1',
+          name: 'Outreach Coverage',
+          description: 'Custom RAG thresholds',
+          unit_of_measure: '%',
+          data_type: 'percentage',
+          target_value: '100',
+          baseline_value: '0',
+          status_thresholds: { offTrackLessThan: 40, atRiskLessThan: 75 }
+        }
+      ],
+      count: 2,
+      error: null
+    });
+    vi.spyOn(supabase!, 'from').mockImplementation(mockFrom as any);
+
+    const res = await mealApiClient.getIndicatorsPage({ projectId: 'proj_oak_1', page: 1, pageSize: 50 });
+    expect(res.success).toBe(true);
+    const indEmpty = res.data?.items[0];
+    expect(indEmpty?.dataType).toBe('Numeric');
+    expect(indEmpty?.targetValue).toBe(100);
+    expect(indEmpty?.baselineValue).toBe(20);
+    expect(indEmpty?.statusThresholds).toBeUndefined();
+
+    const indCustom = res.data?.items[1];
+    expect(indCustom?.dataType).toBe('Percentage');
+    expect(indCustom?.statusThresholds).toEqual({ offTrackLessThan: 40, atRiskLessThan: 75 });
+  });
+
+  it('saveIndicator persists edited custom thresholds to Supabase and verifies returned row', async () => {
+    const recorders: QueryRecorder[] = [];
+    const mockFrom = createSupabaseQueryMock(
+      {
+        data: {
+          id: 'ind_edit_1',
+          project_id: 'proj_oak_1',
+          name: 'Households Trained',
+          description: 'Training reach',
+          unit_of_measure: 'Households',
+          data_type: 'Numeric',
+          target_value: 200,
+          baseline_value: 10,
+          directionality: 'higher_is_better',
+          status_thresholds: { offTrackLessThan: 45, atRiskLessThan: 75 }
+        },
+        error: null
+      },
+      recorders
+    );
+    vi.spyOn(supabase!, 'from').mockImplementation(mockFrom as any);
+
+    const res = await mealApiClient.saveIndicator({
+      id: 'ind_edit_1',
+      projectId: 'proj_oak_1',
+      name: 'Households Trained',
+      description: 'Training reach',
+      unitOfMeasure: 'Households',
+      dataType: 'Numeric' as any,
+      targetValue: 200,
+      baselineValue: 10,
+      directionality: 'higher_is_better',
+      statusThresholds: { offTrackLessThan: 45, atRiskLessThan: 75 }
+    });
+
+    expect(res.success).toBe(true);
+    expect(recorders[0].upsertRows[0].status_thresholds).toEqual({ offTrackLessThan: 45, atRiskLessThan: 75 });
+    expect(res.data?.statusThresholds).toEqual({ offTrackLessThan: 45, atRiskLessThan: 75 });
+
+    // If RLS prevents read-back, saveIndicator reports failure instead of silently claiming success
+    vi.spyOn(supabase!, 'from').mockImplementation(
+      createSupabaseQueryMock({ data: null, error: null }) as any
+    );
+    const blocked = await mealApiClient.saveIndicator({
+      id: 'ind_blocked',
+      projectId: 'proj_oak_1',
+      name: 'Blocked',
+      description: '',
+      unitOfMeasure: 'Count',
+      dataType: 'Numeric' as any,
+      targetValue: 10,
+      statusThresholds: { offTrackLessThan: 50, atRiskLessThan: 80 }
+    });
+    expect(blocked.success).toBe(false);
+    expect(blocked.error).toContain('RLS');
   });
 
   it('saveDataPoint preserves text indicator values without leaking internal _textValue tag and fails if unconfirmed', async () => {

@@ -6,6 +6,8 @@ import Card from '../ui/Card';
 import Button from '../ui/Button';
 import Textarea from '../ui/Textarea';
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges';
+import DocumentVersionHistoryDrawer from '../ui/DocumentVersionHistoryDrawer';
+import { accessControl } from '../../services/authService';
 
 interface ResultsChainEditorProps {
   activeProject: Project | null;
@@ -42,6 +44,7 @@ const ResultsChainEditor: React.FC<ResultsChainEditorProps> = ({ activeProject, 
   const [editableData, setEditableData] = useState(initialEditableState);
   const [internalLoading, setInternalLoading] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle');
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const { setIsDirty } = useUnsavedChanges();
 
   useEffect(() => {
@@ -122,6 +125,9 @@ const ResultsChainEditor: React.FC<ResultsChainEditorProps> = ({ activeProject, 
           <div className="flex items-center gap-3">
             {saveStatus === 'saved' && <span className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded">Saved</span>}
             {saveStatus === 'failed' && <span className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-1 rounded">Save failed</span>}
+            <Button variant="secondary" onClick={() => setIsHistoryOpen(true)} disabled={isOverallLoading}>
+              Version History
+            </Button>
             <Button onClick={handleSave} disabled={isOverallLoading}>
               {isOverallLoading ? 'Saving...' : 'Save Results Chain Data'}
             </Button>
@@ -158,6 +164,19 @@ const ResultsChainEditor: React.FC<ResultsChainEditorProps> = ({ activeProject, 
           <Textarea label="Long-Term Impact" value={editableData.longTermImpact} onChange={(e) => handleChange('longTermImpact', e.target.value)} rows={3} placeholder="e.g., Improved project effectiveness&#10;Sustainable capacity built"/>
         </div>
       </Card>
+      <DocumentVersionHistoryDrawer
+        isOpen={isHistoryOpen}
+        onClose={() => setIsHistoryOpen(false)}
+        entityType="results_chain"
+        entityId={frameworkData?.id || `rc_${activeProject.id}`}
+        entityTitle={`${activeProject.name} — Results Chain`}
+        currentLiveSnapshot={frameworkData}
+        canRestore={accessControl.canMutateIndicator()}
+        onRestoreSnapshot={async (snap) => {
+          await onSaveFramework({ ...snap, projectId: activeProject.id } as ResultsChainFramework);
+          return true;
+        }}
+      />
     </div>
   );
 };

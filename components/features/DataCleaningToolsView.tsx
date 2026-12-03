@@ -179,6 +179,20 @@ export const DataCleaningToolsView: React.FC<DataCleaningToolsViewProps> = ({
           });
         }
 
+        await mealApiClient.saveDataQualityAssessment({
+          id: issue.id,
+          projectId: activeProject?.id || '',
+          indicatorId: issue.indicatorId,
+          dataPointId: issue.recordId,
+          checkType: issue.checkType,
+          severity: issue.severity,
+          status: 'corrected',
+          findings: issue.message,
+          resolutionNotes: `Corrected from "${issue.value}" to "${correctedVal}". Justification: ${correctionJustification}`,
+          reviewedBy: currentUser.name,
+          reviewedAt: new Date().toISOString()
+        });
+
         await mealApiClient.logAudit({
           organisationId: orgId,
           projectId: activeProject?.id,
@@ -197,6 +211,20 @@ export const DataCleaningToolsView: React.FC<DataCleaningToolsViewProps> = ({
         setIsSaving(false);
       }
     } else {
+      await mealApiClient.saveDataQualityAssessment({
+        id: issue.id,
+        projectId: activeProject?.id || '',
+        indicatorId: issue.indicatorId,
+        dataPointId: issue.recordId,
+        checkType: issue.checkType,
+        severity: issue.severity,
+        status: 'dismissed',
+        findings: issue.message,
+        resolutionNotes: `Dismissed as acceptable field outlier by ${currentUser.name}`,
+        reviewedBy: currentUser.name,
+        reviewedAt: new Date().toISOString()
+      });
+
       await mealApiClient.logAudit({
         organisationId: orgId,
         projectId: activeProject?.id,
