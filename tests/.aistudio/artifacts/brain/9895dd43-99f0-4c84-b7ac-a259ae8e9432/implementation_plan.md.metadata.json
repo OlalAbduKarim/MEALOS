@@ -1,0 +1,6 @@
+{
+  "summary":  "Implementation plan for upgrading MEAL Insights OS into an integrated programme management platform covering the Central MEAL Workspace (Organisation & 16-section Project Workspace), Interactive Programme Flow Map, Professional Live-Data PDF Dossier Generator, Real KoboToolbox/KoboCollect Integration via server-side Edge Functions, MEAL Activity Tracker, Document Version History, Relational Indicator-to-Report Integrity, Security & RLS Hardening, and a 7-Stage Execution & Testing Roadmap.",
+  "updatedAt":  "2026-12-03T22:49:23.699256402Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}
