@@ -6,6 +6,7 @@ import { DocumentReportIcon, DownloadIcon, PlusIcon } from '../../constants';
 import { mealApiClient } from '../../services/apiClient';
 import { accessControl } from '../../services/authService';
 import { calculateIndicatorMetrics } from '../../utils/mneUtils';
+import { exportRowsToSpreadsheet } from '../../utils/datasetAnalytics';
 import { recordDocumentVersion } from '../../services/versionService';
 import DocumentVersionHistoryDrawer from '../ui/DocumentVersionHistoryDrawer';
 
@@ -155,23 +156,14 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
 
   const handleDownloadCsv = () => {
     if (!activeReport) return;
-    const headers = ['Indicator Name', 'Target Value', 'Actual Value', 'Achievement %', 'Status'];
-    const rows = activeReport.indicatorSnapshots.map(s => [
-      `"${s.indicatorName}"`,
-      `"${s.targetValue}"`,
-      `"${s.actualValue}"`,
-      `"${s.achievementPct}%"`,
-      `"${s.status}"`
-    ]);
-
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `${activeReport.title.replace(/\s+/g, '_')}_Report.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const rows = activeReport.indicatorSnapshots.map(s => ({
+      'Indicator Name': s.indicatorName,
+      'Target Value': s.targetValue,
+      'Actual Value': s.actualValue,
+      'Achievement %': `${s.achievementPct}%`,
+      Status: s.status
+    }));
+    exportRowsToSpreadsheet(`${activeReport.title.replace(/\s+/g, '_')}_Report`, rows, 'csv');
   };
 
   if (!activeProject) {

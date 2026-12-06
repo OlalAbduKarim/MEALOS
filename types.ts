@@ -14,6 +14,7 @@ export interface Project {
   currency?: string;
   status?: 'Planning' | 'Active' | 'Under Review' | 'Completed' | 'Archived';
   managerName?: string;
+  tocGraph?: TocGraph;
 }
 
 export enum IndicatorDataType {
@@ -77,6 +78,12 @@ export interface Indicator {
   frameworkLevel?: 'goal' | 'impact' | 'outcome' | 'output' | 'activity';
   collectionMethod?: string;
   pirsMetadata?: Record<string, any>;
+
+  // V3 Flexible Logframe & Calculation Mode
+  logframeItemId?: string | null;
+  calculationMode?: 'manual_aggregate' | 'dataset_pre_post' | 'dataset_aggregate';
+  unit?: string;
+  direction?: 'increase' | 'decrease' | 'maintain';
 }
 
 export interface DataPoint {
@@ -231,7 +238,10 @@ export type FeatureViewType =
   | 'evaluation_management'
   | 'accountability_safeguarding'
   | 'risk_register'
-  | 'form_submissions';
+  | 'form_submissions'
+  | 'data_period_tracking'
+  | 'datasets_workspace'
+  | 'analysis_stats';
 
 
 export interface RibbonButtonConfig {
@@ -766,4 +776,134 @@ export interface PdfExportConfig {
   confidentialityLabel: 'INTERNAL USE ONLY' | 'CONFIDENTIAL — DONOR & PARTNER' | 'PUBLIC / EXTERNAL BRIEF' | 'RESTRICTED — SAFEGUARDING';
   includeCharts?: boolean;
   includeFlowDiagram?: boolean;
+}
+
+// ==================== V3 FLEXIBLE WORKSPACE, PERIOD TRACKING & DATASETS ====================
+
+export type TocNodeType =
+  | 'problem'
+  | 'input'
+  | 'activity'
+  | 'output'
+  | 'outcome'
+  | 'impact'
+  | 'assumption'
+  | 'custom';
+
+export interface TocGraphNodeData {
+  label: string;
+  description?: string;
+  nodeType: TocNodeType;
+  color?: string;
+  [key: string]: unknown;
+}
+
+export interface TocGraphNode {
+  id: string;
+  type?: string;
+  position: { x: number; y: number };
+  data: TocGraphNodeData;
+}
+
+export interface TocGraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle?: string | null;
+  targetHandle?: string | null;
+  label?: string;
+  animated?: boolean;
+  data?: {
+    assumptionNote?: string;
+    [key: string]: unknown;
+  };
+}
+
+export interface TocGraph {
+  nodes: TocGraphNode[];
+  edges: TocGraphEdge[];
+}
+
+export interface LogframeItem {
+  id: string;
+  projectId: string;
+  parentId: string | null;
+  levelType: string;
+  title: string;
+  description: string;
+  assumptions: string;
+  sortOrder: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ReportingPeriod {
+  id: string;
+  projectId: string;
+  name: string;
+  startDate?: string | null;
+  endDate?: string | null;
+  sortOrder: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type IndicatorEntryStatus = 'on_track' | 'at_risk' | 'achieved' | 'pivoted_stopped';
+
+export interface IndicatorEntry {
+  id: string;
+  indicatorId: string;
+  reportingPeriodId: string;
+  actualValue: number | null;
+  status: IndicatorEntryStatus;
+  qualitativeNote: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type DatasetSourceType = 'manual' | 'csv_upload' | 'google_sheets';
+
+export interface DatasetColumnSchema {
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'date' | 'categorical';
+}
+
+export interface Dataset {
+  id: string;
+  projectId: string;
+  name: string;
+  sourceType: DatasetSourceType;
+  columnsSchema: DatasetColumnSchema[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface DatasetRow {
+  id: string;
+  datasetId: string;
+  reportingPeriodId?: string | null;
+  rowData: Record<string, any>;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface IndicatorDatasetMappingConfig {
+  participantIdCol?: string;
+  intakeCol?: string;
+  exitCol?: string;
+  timepointCol?: string;
+  valueCol?: string;
+  successThreshold?: number;
+  successRule?: 'gte_threshold' | 'lte_threshold' | 'improved' | 'improved_decrease' | 'dropped_by_pct';
+  disaggregationCols: string[];
+}
+
+export interface IndicatorDatasetMapping {
+  id: string;
+  indicatorId: string;
+  datasetId: string;
+  config: IndicatorDatasetMappingConfig;
+  createdAt?: string;
+  updatedAt?: string;
 }

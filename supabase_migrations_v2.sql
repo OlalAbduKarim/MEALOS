@@ -8,9 +8,30 @@
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 -- --------------------------------------------------------------------
--- 0. PROJECT-LEVEL ACCESS HELPER (Organisation + active_project_ids)
+-- 0. SELF-CONTAINED V2 ACCESS HELPERS (Organisation + active_project_ids)
+-- Uses distinct v2_* names so existing DB functions & policies are never touched.
 -- --------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION public.user_can_access_project(proj_id TEXT)
+CREATE OR REPLACE FUNCTION public.v2_current_user_org_id()
+RETURNS TEXT
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+STABLE
+AS $$
+  SELECT organisation_id FROM public.user_profiles WHERE id::text = auth.uid()::text LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION public.v2_current_user_role()
+RETURNS TEXT
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+STABLE
+AS $$
+  SELECT role FROM public.user_profiles WHERE id::text = auth.uid()::text LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION public.v2_can_access_project(proj_id TEXT)
 RETURNS BOOLEAN
 LANGUAGE sql
 SECURITY DEFINER
@@ -23,9 +44,9 @@ AS $$
     LEFT JOIN public.user_profiles up ON up.id::text = auth.uid()::text
     WHERE p.id = proj_id
       AND (
-        public.current_user_role() = 'platform_admin'
+        public.v2_current_user_role() = 'platform_admin'
         OR (
-          p.organisation_id = public.current_user_org_id()
+          p.organisation_id = public.v2_current_user_org_id()
           AND (
             up.role IN ('org_admin', 'meal_officer')
             OR up.active_project_ids IS NULL
@@ -328,117 +349,117 @@ END $$;
 -- project_objectives
 CREATE POLICY "objectives_select" ON public.project_objectives
   FOR SELECT TO authenticated
-  USING (public.user_can_access_project(project_id));
+  USING (public.v2_can_access_project(project_id));
 
 CREATE POLICY "objectives_write" ON public.project_objectives
   FOR ALL TO authenticated
   USING (
-    public.user_can_access_project(project_id)
-    AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
+    public.v2_can_access_project(project_id)
+    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
   )
   WITH CHECK (
-    public.user_can_access_project(project_id)
-    AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
+    public.v2_can_access_project(project_id)
+    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
   );
 
 -- form_question_indicator_links
 CREATE POLICY "fqlinks_select" ON public.form_question_indicator_links
   FOR SELECT TO authenticated
-  USING (public.user_can_access_project(project_id));
+  USING (public.v2_can_access_project(project_id));
 
 CREATE POLICY "fqlinks_write" ON public.form_question_indicator_links
   FOR ALL TO authenticated
   USING (
-    public.user_can_access_project(project_id)
-    AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
+    public.v2_can_access_project(project_id)
+    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
   )
   WITH CHECK (
-    public.user_can_access_project(project_id)
-    AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
+    public.v2_can_access_project(project_id)
+    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
   );
 
 -- meal_activities
 CREATE POLICY "activities_select" ON public.meal_activities
   FOR SELECT TO authenticated
   USING (
-    public.user_can_access_project(project_id)
-    OR organisation_id = public.current_user_org_id()
-    OR public.current_user_role() = 'platform_admin'
+    public.v2_can_access_project(project_id)
+    OR organisation_id = public.v2_current_user_org_id()
+    OR public.v2_current_user_role() = 'platform_admin'
   );
 
 CREATE POLICY "activities_insert" ON public.meal_activities
   FOR INSERT TO authenticated
   WITH CHECK (
-    public.user_can_access_project(project_id)
-    AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager', 'reviewer')
+    public.v2_can_access_project(project_id)
+    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager', 'reviewer')
   );
 
 CREATE POLICY "activities_update" ON public.meal_activities
   FOR UPDATE TO authenticated
   USING (
-    public.user_can_access_project(project_id)
+    public.v2_can_access_project(project_id)
     AND (
       assigned_to_id::text = auth.uid()::text
-      OR public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
+      OR public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
     )
   )
   WITH CHECK (
-    public.user_can_access_project(project_id)
+    public.v2_can_access_project(project_id)
   );
 
 CREATE POLICY "activities_delete" ON public.meal_activities
   FOR DELETE TO authenticated
   USING (
-    public.user_can_access_project(project_id)
-    AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
+    public.v2_can_access_project(project_id)
+    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
   );
 
 -- document_versions (append + read; restore creates a new version, no delete/overwrite)
 CREATE POLICY "doc_versions_select" ON public.document_versions
   FOR SELECT TO authenticated
   USING (
-    (project_id IS NOT NULL AND public.user_can_access_project(project_id))
-    OR organisation_id = public.current_user_org_id()
-    OR public.current_user_role() = 'platform_admin'
+    (project_id IS NOT NULL AND public.v2_can_access_project(project_id))
+    OR organisation_id = public.v2_current_user_org_id()
+    OR public.v2_current_user_role() = 'platform_admin'
   );
 
 CREATE POLICY "doc_versions_insert" ON public.document_versions
   FOR INSERT TO authenticated
   WITH CHECK (
-    (organisation_id = public.current_user_org_id() OR public.current_user_role() = 'platform_admin')
-    AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager', 'reviewer')
+    (organisation_id = public.v2_current_user_org_id() OR public.v2_current_user_role() = 'platform_admin')
+    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager', 'reviewer')
   );
 
 -- data_quality_assessments
 CREATE POLICY "dqa_select" ON public.data_quality_assessments
   FOR SELECT TO authenticated
-  USING (public.user_can_access_project(project_id));
+  USING (public.v2_can_access_project(project_id));
 
 CREATE POLICY "dqa_write" ON public.data_quality_assessments
   FOR ALL TO authenticated
   USING (
-    public.user_can_access_project(project_id)
-    AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager', 'reviewer')
+    public.v2_can_access_project(project_id)
+    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager', 'reviewer')
   )
   WITH CHECK (
-    public.user_can_access_project(project_id)
-    AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager', 'reviewer')
+    public.v2_can_access_project(project_id)
+    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager', 'reviewer')
   );
 
 -- kobo_connections (metadata readable by org members; mutations by admins/MEAL leads or Edge Functions)
 CREATE POLICY "kobo_conn_select" ON public.kobo_connections
   FOR SELECT TO authenticated
-  USING (organisation_id = public.current_user_org_id() OR public.current_user_role() = 'platform_admin');
+  USING (organisation_id = public.v2_current_user_org_id() OR public.v2_current_user_role() = 'platform_admin');
 
 CREATE POLICY "kobo_conn_admin_write" ON public.kobo_connections
   FOR ALL TO authenticated
   USING (
-    (organisation_id = public.current_user_org_id() AND public.current_user_role() IN ('org_admin', 'platform_admin'))
-    OR public.current_user_role() = 'platform_admin'
+    (organisation_id = public.v2_current_user_org_id() AND public.v2_current_user_role() IN ('org_admin', 'platform_admin'))
+    OR public.v2_current_user_role() = 'platform_admin'
   )
   WITH CHECK (
-    (organisation_id = public.current_user_org_id() AND public.current_user_role() IN ('org_admin', 'platform_admin'))
-    OR public.current_user_role() = 'platform_admin'
+    (organisation_id = public.v2_current_user_org_id() AND public.v2_current_user_role() IN ('org_admin', 'platform_admin'))
+    OR public.v2_current_user_role() = 'platform_admin'
   );
 
 -- kobo_connection_secrets: INTENTIONALLY NO CLIENT POLICIES (service_role only)
@@ -446,45 +467,45 @@ CREATE POLICY "kobo_conn_admin_write" ON public.kobo_connections
 -- kobo_project_links
 CREATE POLICY "kobo_proj_select" ON public.kobo_project_links
   FOR SELECT TO authenticated
-  USING (public.user_can_access_project(project_id));
+  USING (public.v2_can_access_project(project_id));
 
 CREATE POLICY "kobo_proj_write" ON public.kobo_project_links
   FOR ALL TO authenticated
   USING (
-    public.user_can_access_project(project_id)
-    AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
+    public.v2_can_access_project(project_id)
+    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
   )
   WITH CHECK (
-    public.user_can_access_project(project_id)
-    AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
+    public.v2_can_access_project(project_id)
+    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
   );
 
 -- kobo_form_links
 CREATE POLICY "kobo_form_select" ON public.kobo_form_links
   FOR SELECT TO authenticated
-  USING (public.user_can_access_project(project_id));
+  USING (public.v2_can_access_project(project_id));
 
 CREATE POLICY "kobo_form_write" ON public.kobo_form_links
   FOR ALL TO authenticated
   USING (
-    public.user_can_access_project(project_id)
-    AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
+    public.v2_can_access_project(project_id)
+    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
   )
   WITH CHECK (
-    public.user_can_access_project(project_id)
-    AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
+    public.v2_can_access_project(project_id)
+    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
   );
 
 -- kobo_sync_logs
 CREATE POLICY "kobo_sync_logs_select" ON public.kobo_sync_logs
   FOR SELECT TO authenticated
-  USING (public.user_can_access_project(project_id));
+  USING (public.v2_can_access_project(project_id));
 
 CREATE POLICY "kobo_sync_logs_insert" ON public.kobo_sync_logs
   FOR INSERT TO authenticated
   WITH CHECK (
-    public.user_can_access_project(project_id)
-    AND public.current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager', 'reviewer')
+    public.v2_can_access_project(project_id)
+    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager', 'reviewer')
   );
 
 -- --------------------------------------------------------------------
@@ -504,7 +525,7 @@ CREATE POLICY "meal_assets_org_upload" ON storage.objects
   FOR INSERT TO authenticated
   WITH CHECK (
     bucket_id = 'meal-assets'
-    AND (storage.foldername(name))[1] = public.current_user_org_id()
+    AND (storage.foldername(name))[1] = public.v2_current_user_org_id()
   );
 
 DROP POLICY IF EXISTS "meal_assets_org_update" ON storage.objects;
@@ -512,5 +533,5 @@ CREATE POLICY "meal_assets_org_update" ON storage.objects
   FOR UPDATE TO authenticated
   USING (
     bucket_id = 'meal-assets'
-    AND (storage.foldername(name))[1] = public.current_user_org_id()
+    AND (storage.foldername(name))[1] = public.v2_current_user_org_id()
   );

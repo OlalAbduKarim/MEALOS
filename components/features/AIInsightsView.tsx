@@ -27,7 +27,13 @@ const AIInsightsView: React.FC<AIInsightsViewProps> = ({ activeProject, projectI
     setInsights(null);
 
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY! });
+      const apiKey = process.env.API_KEY;
+      if (!apiKey) {
+        setError('AI Insights is unavailable because API_KEY is not configured in the environment.');
+        return;
+      }
+
+      const ai = new GoogleGenAI({ apiKey });
       
       const indicatorNames = projectIndicators.map(ind => ind.name).slice(0, 5); // Limit to first 5 indicators for brevity
       let promptContent = `Analyze the following Monitoring & Evaluation (M&E) project.
@@ -43,11 +49,11 @@ Based on this information, provide three distinct, concise (1-2 sentences each) 
 Format your response clearly, perhaps using bullet points or numbered lists for each of the three categories.`;
       
       const response: GenerateContentResponse = await ai.models.generateContent({
-        model: 'gemini-2.5-flash-preview-04-17', // Use the recommended model
+        model: 'gemini-2.5-flash',
         contents: [{ role: "user", parts: [{text: promptContent}] }],
       });
       
-      setInsights(response.text);
+      setInsights(response.text || 'No insights were returned for this project.');
 
     } catch (e: any) {
       console.error("Error generating AI insights:", e);

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import Papa from 'papaparse';
 import { Project, Indicator, DataPoint } from '../../types';
 import Card from '../ui/Card';
 import Button from '../ui/Button';
@@ -65,26 +66,28 @@ export const ImportDataView: React.FC<ImportDataViewProps> = ({
       return;
     }
 
-    const lines = csvText.trim().split('\n').map(l => l.trim()).filter(Boolean);
-    if (lines.length < 2) {
+    const parsed = Papa.parse<Record<string, string>>(csvText.trim(), {
+      header: true,
+      skipEmptyLines: true,
+      transformHeader: (h) => h.trim()
+    });
+
+    const rawHeaders = (parsed.meta.fields || []).map((h) => h.trim()).filter(Boolean);
+    if (rawHeaders.length === 0 || !parsed.data || parsed.data.length === 0) {
       setImportError('CSV must contain a header row and at least one data row.');
       return;
     }
 
-    // Split headers respecting quotes
-    const rawHeaders = lines[0].split(',').map(h => h.replace(/^["']|["']$/g, '').trim());
-    setHeaders(rawHeaders);
-
-    const rows: Record<string, string>[] = [];
-    for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(',').map(c => c.replace(/^["']|["']$/g, '').trim());
-      const rowObj: Record<string, string> = {};
-      rawHeaders.forEach((h, idx) => {
-        rowObj[h] = cols[idx] || '';
+    const rows: Record<string, string>[] = parsed.data.map((rawRow) => {
+      const normalized: Record<string, string> = {};
+      rawHeaders.forEach((h) => {
+        const val = rawRow?.[h];
+        normalized[h] = val !== undefined && val !== null ? String(val).trim() : '';
       });
-      rows.push(rowObj);
-    }
+      return normalized;
+    });
 
+    setHeaders(rawHeaders);
     setParsedRows(rows);
 
     // Auto-detect default columns

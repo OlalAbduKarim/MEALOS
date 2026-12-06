@@ -16,7 +16,8 @@ import {
   PaginatedResult, IndicatorDataType,
   ProjectObjective, FormQuestionIndicatorLink, MealActivity,
   DocumentVersion, DocumentVersionEntityType, DataQualityAssessmentRecord,
-  KoboConnection, KoboProjectLink, KoboFormLink, KoboSyncLog, WorkspaceOverviewMetrics
+  KoboConnection, KoboProjectLink, KoboFormLink, KoboSyncLog, WorkspaceOverviewMetrics,
+  TocGraph, LogframeItem, ReportingPeriod, IndicatorEntry, Dataset, DatasetRow, IndicatorDatasetMapping
 } from '../types';
 import { normalizeIndicatorDataType, parsePersistedStatusThresholds, resolveStatusThresholds } from '../utils/mneUtils';
 
@@ -288,7 +289,8 @@ class MealApiClient {
           budget: d.budget ? Number(d.budget) : undefined,
           currency: d.currency,
           status: d.status,
-          managerName: d.manager_name
+          managerName: d.manager_name,
+          tocGraph: d.toc_graph && typeof d.toc_graph === 'object' ? d.toc_graph : { nodes: [], edges: [] }
         }));
         const totalCount = typeof count === 'number' ? count : items.length;
         const result: PaginatedResult<Project> = {
@@ -324,7 +326,7 @@ class MealApiClient {
       return { success: false, error: 'Project must belong to an assigned organisation.' };
     }
     try {
-      const row = {
+      const baseRow = {
         id: project.id,
         organisation_id: project.organisationId,
         name: project.name,
@@ -340,7 +342,15 @@ class MealApiClient {
         manager_name: project.managerName || null,
         updated_at: new Date().toISOString()
       };
-      const { error } = await supabase.from('projects').upsert(row);
+      const extendedRow = {
+        ...baseRow,
+        toc_graph: project.tocGraph || { nodes: [], edges: [] }
+      };
+      let { error } = await supabase.from('projects').upsert(extendedRow);
+      if (error && isMissingColumnError(error)) {
+        const retry = await supabase.from('projects').upsert(baseRow);
+        error = retry.error;
+      }
       if (error) {
         console.error('[ApiClient] Supabase save project error:', error.message);
         return { success: false, error: error.message };
@@ -349,6 +359,31 @@ class MealApiClient {
     } catch (e: any) {
       console.error('[ApiClient] Supabase save project exception:', e);
       return { success: false, error: e.message || 'Failed to save project.' };
+    }
+  }
+
+  async saveProjectTocGraph(projectId: string, tocGraph: TocGraph): Promise<ApiResponse<TocGraph>> {
+    this.invalidateCache('projects');
+    if (!supabase) {
+      return { success: false, error: 'Supabase client is not configured.' };
+    }
+    try {
+      const { error } = await supabase
+        .from('projects')
+        .update({ toc_graph: tocGraph, updated_at: new Date().toISOString() })
+        .eq('id', projectId);
+      if (error) {
+        if (isMissingColumnError(error)) {
+          return {
+            success: false,
+            error: 'Run supabase_migrations_v3_flexible_meal.sql in Supabase SQL Editor to add projects.toc_graph.'
+          };
+        }
+        return { success: false, error: error.message };
+      }
+      return { success: true, data: tocGraph, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to save Theory of Change graph.' };
     }
   }
 
@@ -423,7 +458,11 @@ class MealApiClient {
       objectiveId: d.objective_id || undefined,
       frameworkLevel: d.framework_level || undefined,
       collectionMethod: d.collection_method || undefined,
-      pirsMetadata: d.pirs_metadata || undefined
+      pirsMetadata: d.pirs_metadata || undefined,
+      logframeItemId: d.logframe_item_id || null,
+      calculationMode: d.calculation_mode || 'manual_aggregate',
+      unit: d.unit || d.unit_of_measure,
+      direction: d.direction || (d.directionality === 'lower_is_better' ? 'decrease' : d.directionality === 'target_range' ? 'maintain' : 'increase')
     };
   }
 
@@ -545,13 +584,39 @@ class MealApiClient {
         objective_id: indicator.objectiveId || null,
         framework_level: indicator.frameworkLevel || null,
         collection_method: indicator.collectionMethod || null,
-        pirs_metadata: indicator.pirsMetadata || {}
+        pirs_metadata: indicator.pirsMetadata || {},
+        logframe_item_id: indicator.logframeItemId || null,
+        calculation_mode: indicator.calculationMode || 'manual_aggregate',
+        unit: indicator.unit || indicator.unitOfMeasure,
+        direction:
+          indicator.direction ||
+          (indicator.directionality === 'lower_is_better'
+            ? 'decrease'
+            : indicator.directionality === 'target_range'
+            ? 'maintain'
+            : 'increase')
       };
       let { data: savedRow, error } = await supabase
         .from('indicators')
         .upsert(extendedRow)
         .select('*')
         .maybeSingle();
+      if (error && isMissingColumnError(error)) {
+        const legacyExtended = {
+          ...baseRow,
+          objective_id: indicator.objectiveId || null,
+          framework_level: indicator.frameworkLevel || null,
+          collection_method: indicator.collectionMethod || null,
+          pirs_metadata: indicator.pirsMetadata || {}
+        };
+        const retryExt = await supabase
+          .from('indicators')
+          .upsert(legacyExtended)
+          .select('*')
+          .maybeSingle();
+        savedRow = retryExt.data;
+        error = retryExt.error;
+      }
       if (error && isMissingColumnError(error)) {
         const retry = await supabase
           .from('indicators')
@@ -2586,6 +2651,522 @@ class MealApiClient {
       };
     } catch (e: any) {
       return { success: false, error: e.message || 'Failed to compute organisation workspace metrics.' };
+    }
+  }
+
+  // ==================== V3 FLEXIBLE LOGFRAME ITEMS ====================
+  async getLogframeItems(projectId: string): Promise<ApiResponse<LogframeItem[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { data, error } = await supabase
+        .from('logframe_items')
+        .select('*')
+        .eq('project_id', projectId)
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true });
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
+        }
+        return { success: false, error: error.message };
+      }
+      const mapped: LogframeItem[] = (data || []).map((d: any) => ({
+        id: d.id,
+        projectId: d.project_id,
+        parentId: d.parent_id || null,
+        levelType: d.level_type || 'outcome',
+        title: d.title,
+        description: d.description || '',
+        assumptions: d.assumptions || '',
+        sortOrder: Number(d.sort_order) || 0,
+        createdAt: d.created_at,
+        updatedAt: d.updated_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load logframe items.' };
+    }
+  }
+
+  async saveLogframeItem(item: Omit<LogframeItem, 'id'> & { id?: string }): Promise<ApiResponse<LogframeItem>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const payload: Record<string, any> = {
+        project_id: item.projectId,
+        parent_id: item.parentId || null,
+        level_type: item.levelType,
+        title: item.title,
+        description: item.description || '',
+        assumptions: item.assumptions || '',
+        sort_order: Number(item.sortOrder) || 0,
+        updated_at: new Date().toISOString()
+      };
+      if (item.id) payload.id = item.id;
+      const { data, error } = await supabase
+        .from('logframe_items')
+        .upsert(payload)
+        .select('*')
+        .maybeSingle();
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
+        }
+        return { success: false, error: error.message };
+      }
+      if (!data) {
+        return { success: false, error: 'Logframe item could not be verified after saving.' };
+      }
+      return {
+        success: true,
+        data: {
+          id: data.id,
+          projectId: data.project_id,
+          parentId: data.parent_id || null,
+          levelType: data.level_type,
+          title: data.title,
+          description: data.description || '',
+          assumptions: data.assumptions || '',
+          sortOrder: Number(data.sort_order) || 0,
+          createdAt: data.created_at,
+          updatedAt: data.updated_at
+        },
+        source: 'supabase'
+      };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to save logframe item.' };
+    }
+  }
+
+  async deleteLogframeItem(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { error } = await supabase.from('logframe_items').delete().eq('id', id);
+      if (error) return { success: false, error: error.message };
+      return { success: true, data: { deleted: true }, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to delete logframe item.' };
+    }
+  }
+
+  // ==================== V3 REPORTING PERIODS & ENTRIES (Q1 vs Q2) ====================
+  async getReportingPeriods(projectId: string): Promise<ApiResponse<ReportingPeriod[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { data, error } = await supabase
+        .from('reporting_periods')
+        .select('*')
+        .eq('project_id', projectId)
+        .order('sort_order', { ascending: true })
+        .order('start_date', { ascending: true });
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
+        }
+        return { success: false, error: error.message };
+      }
+      const mapped: ReportingPeriod[] = (data || []).map((d: any) => ({
+        id: d.id,
+        projectId: d.project_id,
+        name: d.name,
+        startDate: d.start_date || null,
+        endDate: d.end_date || null,
+        sortOrder: Number(d.sort_order) || 0,
+        createdAt: d.created_at,
+        updatedAt: d.updated_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load reporting periods.' };
+    }
+  }
+
+  async saveReportingPeriod(period: Omit<ReportingPeriod, 'id'> & { id?: string }): Promise<ApiResponse<ReportingPeriod>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const payload: Record<string, any> = {
+        project_id: period.projectId,
+        name: period.name.trim(),
+        start_date: period.startDate || null,
+        end_date: period.endDate || null,
+        sort_order: Number(period.sortOrder) || 0,
+        updated_at: new Date().toISOString()
+      };
+      if (period.id) payload.id = period.id;
+      const { data, error } = await supabase
+        .from('reporting_periods')
+        .upsert(payload)
+        .select('*')
+        .maybeSingle();
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
+        }
+        return { success: false, error: error.message };
+      }
+      if (!data) return { success: false, error: 'Reporting period could not be verified after saving.' };
+      return {
+        success: true,
+        data: {
+          id: data.id,
+          projectId: data.project_id,
+          name: data.name,
+          startDate: data.start_date || null,
+          endDate: data.end_date || null,
+          sortOrder: Number(data.sort_order) || 0,
+          createdAt: data.created_at,
+          updatedAt: data.updated_at
+        },
+        source: 'supabase'
+      };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to save reporting period.' };
+    }
+  }
+
+  async deleteReportingPeriod(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { error } = await supabase.from('reporting_periods').delete().eq('id', id);
+      if (error) return { success: false, error: error.message };
+      return { success: true, data: { deleted: true }, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to delete reporting period.' };
+    }
+  }
+
+  async getIndicatorEntries(indicatorIds: string[]): Promise<ApiResponse<IndicatorEntry[]>> {
+    if (indicatorIds.length === 0) return { success: true, data: [], source: 'supabase' };
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { data, error } = await supabase
+        .from('indicator_entries')
+        .select('*')
+        .in('indicator_id', indicatorIds);
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
+        }
+        return { success: false, error: error.message };
+      }
+      const mapped: IndicatorEntry[] = (data || []).map((d: any) => ({
+        id: d.id,
+        indicatorId: d.indicator_id,
+        reportingPeriodId: d.reporting_period_id,
+        actualValue: d.actual_value !== null && d.actual_value !== undefined ? Number(d.actual_value) : null,
+        status: d.status || 'on_track',
+        qualitativeNote: d.qualitative_note || '',
+        createdAt: d.created_at,
+        updatedAt: d.updated_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load indicator entries.' };
+    }
+  }
+
+  async upsertIndicatorEntry(entry: Omit<IndicatorEntry, 'id'> & { id?: string }): Promise<ApiResponse<IndicatorEntry>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const payload: Record<string, any> = {
+        indicator_id: entry.indicatorId,
+        reporting_period_id: entry.reportingPeriodId,
+        actual_value: entry.actualValue !== null && entry.actualValue !== undefined && Number.isFinite(Number(entry.actualValue))
+          ? Number(entry.actualValue)
+          : null,
+        status: entry.status || 'on_track',
+        qualitative_note: entry.qualitativeNote || '',
+        updated_at: new Date().toISOString()
+      };
+      if (entry.id) payload.id = entry.id;
+      const { data, error } = await supabase
+        .from('indicator_entries')
+        .upsert(payload, { onConflict: 'indicator_id,reporting_period_id' })
+        .select('*')
+        .maybeSingle();
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
+        }
+        return { success: false, error: error.message };
+      }
+      if (!data) return { success: false, error: 'Entry could not be verified after saving.' };
+      return {
+        success: true,
+        data: {
+          id: data.id,
+          indicatorId: data.indicator_id,
+          reportingPeriodId: data.reporting_period_id,
+          actualValue: data.actual_value !== null && data.actual_value !== undefined ? Number(data.actual_value) : null,
+          status: data.status || 'on_track',
+          qualitativeNote: data.qualitative_note || '',
+          createdAt: data.created_at,
+          updatedAt: data.updated_at
+        },
+        source: 'supabase'
+      };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to save indicator period entry.' };
+    }
+  }
+
+  // ==================== V3 FLEXIBLE DATASETS & ROW ANALYTICS ====================
+  async getDatasets(projectId: string): Promise<ApiResponse<Dataset[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { data, error } = await supabase
+        .from('datasets')
+        .select('*')
+        .eq('project_id', projectId)
+        .order('created_at', { ascending: false });
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
+        }
+        return { success: false, error: error.message };
+      }
+      const mapped: Dataset[] = (data || []).map((d: any) => ({
+        id: d.id,
+        projectId: d.project_id,
+        name: d.name,
+        sourceType: d.source_type || 'manual',
+        columnsSchema: Array.isArray(d.columns_schema) ? d.columns_schema : [],
+        createdAt: d.created_at,
+        updatedAt: d.updated_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load datasets.' };
+    }
+  }
+
+  async saveDataset(dataset: Omit<Dataset, 'id'> & { id?: string }): Promise<ApiResponse<Dataset>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const payload: Record<string, any> = {
+        project_id: dataset.projectId,
+        name: dataset.name.trim(),
+        source_type: dataset.sourceType || 'manual',
+        columns_schema: dataset.columnsSchema || [],
+        updated_at: new Date().toISOString()
+      };
+      if (dataset.id) payload.id = dataset.id;
+      const { data, error } = await supabase
+        .from('datasets')
+        .upsert(payload)
+        .select('*')
+        .maybeSingle();
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
+        }
+        return { success: false, error: error.message };
+      }
+      if (!data) return { success: false, error: 'Dataset could not be verified after saving.' };
+      return {
+        success: true,
+        data: {
+          id: data.id,
+          projectId: data.project_id,
+          name: data.name,
+          sourceType: data.source_type || 'manual',
+          columnsSchema: Array.isArray(data.columns_schema) ? data.columns_schema : [],
+          createdAt: data.created_at,
+          updatedAt: data.updated_at
+        },
+        source: 'supabase'
+      };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to save dataset.' };
+    }
+  }
+
+  async deleteDataset(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { error } = await supabase.from('datasets').delete().eq('id', id);
+      if (error) return { success: false, error: error.message };
+      return { success: true, data: { deleted: true }, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to delete dataset.' };
+    }
+  }
+
+  async getDatasetRows(datasetId: string, limit = 5000): Promise<ApiResponse<DatasetRow[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { data, error } = await supabase
+        .from('dataset_rows')
+        .select('*')
+        .eq('dataset_id', datasetId)
+        .order('created_at', { ascending: true })
+        .limit(limit);
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
+        }
+        return { success: false, error: error.message };
+      }
+      const mapped: DatasetRow[] = (data || []).map((d: any) => ({
+        id: d.id,
+        datasetId: d.dataset_id,
+        reportingPeriodId: d.reporting_period_id || null,
+        rowData: d.row_data && typeof d.row_data === 'object' ? d.row_data : {},
+        createdAt: d.created_at,
+        updatedAt: d.updated_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load dataset rows.' };
+    }
+  }
+
+  async saveDatasetRow(row: Omit<DatasetRow, 'id'> & { id?: string }): Promise<ApiResponse<DatasetRow>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const payload: Record<string, any> = {
+        dataset_id: row.datasetId,
+        reporting_period_id: row.reportingPeriodId || null,
+        row_data: row.rowData || {},
+        updated_at: new Date().toISOString()
+      };
+      if (row.id) payload.id = row.id;
+      const { data, error } = await supabase
+        .from('dataset_rows')
+        .upsert(payload)
+        .select('*')
+        .maybeSingle();
+      if (error) return { success: false, error: error.message };
+      if (!data) return { success: false, error: 'Dataset row could not be verified after saving.' };
+      return {
+        success: true,
+        data: {
+          id: data.id,
+          datasetId: data.dataset_id,
+          reportingPeriodId: data.reporting_period_id || null,
+          rowData: data.row_data || {},
+          createdAt: data.created_at,
+          updatedAt: data.updated_at
+        },
+        source: 'supabase'
+      };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to save dataset row.' };
+    }
+  }
+
+  async bulkInsertDatasetRows(rows: Array<Omit<DatasetRow, 'id'>>): Promise<ApiResponse<DatasetRow[]>> {
+    if (rows.length === 0) return { success: true, data: [], source: 'supabase' };
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const inserted: DatasetRow[] = [];
+      const chunkSize = 250;
+      for (let i = 0; i < rows.length; i += chunkSize) {
+        const chunk = rows.slice(i, i + chunkSize).map(r => ({
+          dataset_id: r.datasetId,
+          reporting_period_id: r.reportingPeriodId || null,
+          row_data: r.rowData || {}
+        }));
+        const { data, error } = await supabase.from('dataset_rows').insert(chunk).select('*');
+        if (error) return { success: false, error: error.message };
+        if (data) {
+          inserted.push(
+            ...data.map((d: any) => ({
+              id: d.id,
+              datasetId: d.dataset_id,
+              reportingPeriodId: d.reporting_period_id || null,
+              rowData: d.row_data || {},
+              createdAt: d.created_at,
+              updatedAt: d.updated_at
+            }))
+          );
+        }
+      }
+      return { success: true, data: inserted, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to insert dataset rows.' };
+    }
+  }
+
+  async deleteDatasetRow(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { error } = await supabase.from('dataset_rows').delete().eq('id', id);
+      if (error) return { success: false, error: error.message };
+      return { success: true, data: { deleted: true }, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to delete dataset row.' };
+    }
+  }
+
+  async getIndicatorDatasetMappings(params: { datasetId?: string; indicatorId?: string }): Promise<ApiResponse<IndicatorDatasetMapping[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      let q = supabase.from('indicator_dataset_mappings').select('*');
+      if (params.datasetId) q = q.eq('dataset_id', params.datasetId);
+      if (params.indicatorId) q = q.eq('indicator_id', params.indicatorId);
+      const { data, error } = await q;
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
+        }
+        return { success: false, error: error.message };
+      }
+      const mapped: IndicatorDatasetMapping[] = (data || []).map((d: any) => ({
+        id: d.id,
+        indicatorId: d.indicator_id,
+        datasetId: d.dataset_id,
+        config: d.config || { disaggregationCols: [] },
+        createdAt: d.created_at,
+        updatedAt: d.updated_at
+      }));
+      return { success: true, data: mapped, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load indicator-dataset mappings.' };
+    }
+  }
+
+  async saveIndicatorDatasetMapping(mapping: Omit<IndicatorDatasetMapping, 'id'> & { id?: string }): Promise<ApiResponse<IndicatorDatasetMapping>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const payload: Record<string, any> = {
+        indicator_id: mapping.indicatorId,
+        dataset_id: mapping.datasetId,
+        config: mapping.config || { disaggregationCols: [] },
+        updated_at: new Date().toISOString()
+      };
+      if (mapping.id) payload.id = mapping.id;
+      const { data, error } = await supabase
+        .from('indicator_dataset_mappings')
+        .upsert(payload, { onConflict: 'indicator_id,dataset_id' })
+        .select('*')
+        .maybeSingle();
+      if (error) return { success: false, error: error.message };
+      if (!data) return { success: false, error: 'Dataset mapping could not be verified after saving.' };
+      return {
+        success: true,
+        data: {
+          id: data.id,
+          indicatorId: data.indicator_id,
+          datasetId: data.dataset_id,
+          config: data.config || { disaggregationCols: [] },
+          createdAt: data.created_at,
+          updatedAt: data.updated_at
+        },
+        source: 'supabase'
+      };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to save dataset mapping.' };
+    }
+  }
+
+  async deleteIndicatorDatasetMapping(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      const { error } = await supabase.from('indicator_dataset_mappings').delete().eq('id', id);
+      if (error) return { success: false, error: error.message };
+      return { success: true, data: { deleted: true }, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to delete dataset mapping.' };
     }
   }
 }

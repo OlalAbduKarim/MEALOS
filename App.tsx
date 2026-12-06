@@ -14,7 +14,6 @@ import {
 } from './constants';
 import useLocalStorage from './hooks/useLocalStorage';
 import { mealApiClient } from './services/apiClient';
-import { isSupabaseConfigured, testSupabaseConnection } from './services/supabaseClient';
 
 
 import RibbonBar from './components/ui/RibbonBar';
@@ -61,6 +60,9 @@ import MealActivityTrackerView from './components/features/MealActivityTrackerVi
 import ProgrammeFlowMapView from './components/features/ProgrammeFlowMapView';
 import PdfExportStudioView from './components/features/PdfExportStudioView';
 import KoboIntegrationView from './components/features/KoboIntegrationView';
+import DataPeriodTrackingView from './components/features/DataPeriodTrackingView';
+import DatasetsWorkspaceView from './components/features/DatasetsWorkspaceView';
+import StatisticalAnalysisView from './components/features/StatisticalAnalysisView';
 import { recordDocumentVersion } from './services/versionService';
 import { AuthModal } from './components/auth/AuthModal';
 import { accessControl } from './services/authService';
@@ -122,13 +124,10 @@ const App: React.FC = () => {
   const [organisations, setOrganisations] = useState<Organisation[]>([]);
   const [activeOrgId, setActiveOrgId] = useState<string>('');
   const [activeRole, setActiveRole] = useState<UserRole>(() => accessControl.getCurrentRole());
-  const [dismissDbBanner, setDismissDbBanner] = useState(false);
-  const [showDbDetails, setShowDbDetails] = useState(false);
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
-  const [dbHealth, setDbHealth] = useState<{ connected: boolean; message: string; writeAllowed: boolean; rlsNotice?: string } | null>(null);
 
   // Scoped Pagination & Lazy Portfolio State
   const [projectsMeta, setProjectsMeta] = useState({ totalCount: 0, page: 1, hasMore: false, isLoadingMore: false });
@@ -287,10 +286,6 @@ const App: React.FC = () => {
   useEffect(() => {
     initializeData();
   }, [isInitialAuthResolving, currentUser?.id, currentUser?.organisationId, activeOrgId]);
-
-  useEffect(() => {
-    testSupabaseConnection().then(setDbHealth);
-  }, []);
 
   // Project-Scoped Indicators, Paginated DataPoints, Frameworks, Success Stories & Lessons Learned Loader
   useEffect(() => {
@@ -720,12 +715,12 @@ const App: React.FC = () => {
           updateHistory('frameworks', 'logframe_designer', activeProjectId);
           break;
         case 'data_management':
-          setCurrentMainView('form_builder');
-          updateHistory('data_management', 'form_builder', activeProjectId);
+          setCurrentMainView('data_period_tracking');
+          updateHistory('data_management', 'data_period_tracking', activeProjectId);
           break;
         case 'analysis_reporting':
-          setCurrentMainView('view_dashboards');
-          updateHistory('analysis_reporting', 'view_dashboards', activeProjectId);
+          setCurrentMainView('analysis_stats');
+          updateHistory('analysis_reporting', 'analysis_stats', activeProjectId);
           break;
         case 'learning_collaboration':
           setCurrentMainView('success_stories_repo');
@@ -797,6 +792,7 @@ const App: React.FC = () => {
         changeSummary: `Created indicator "${savedInd.name}" (Target: ${savedInd.targetValue} ${savedInd.unitOfMeasure})`,
         snapshotData: savedInd
       }).catch(() => {});
+      return savedInd;
     } catch (e: any) { 
       console.warn("Error adding indicator: ", e);
       const msg = e.message || "Failed to add indicator.";
@@ -806,7 +802,7 @@ const App: React.FC = () => {
     finally { setIsLoading(false); }
   }, [activeProject, activeRole, currentUser?.organisationId, activeOrgId, logAudit]);
 
-  const handleEditIndicator = useCallback(async (updatedIndicatorData: Indicator) => {
+  const handleEditIndicator = useCallback(async (updatedIndicatorData: Indicator): Promise<Indicator> => {
     if (!accessControl.canMutateIndicator()) {
       const msg = "Access Denied: Donors, field enumerators, and read-only roles cannot edit indicators.";
       setError(msg);
@@ -830,6 +826,7 @@ const App: React.FC = () => {
         changeSummary: `Updated indicator "${savedInd.name}"`,
         snapshotData: savedInd
       }).catch(() => {});
+      return savedInd;
     } catch (e: any) { 
       console.warn("Error updating indicator: ", e);
       const msg = e.message || "Failed to update indicator.";
@@ -838,6 +835,16 @@ const App: React.FC = () => {
     } 
     finally { setIsLoading(false); }
   }, [activeProject, activeRole, currentUser?.organisationId, activeOrgId, logAudit]);
+
+  const handleUpsertIndicatorFromWorkspace = useCallback(async (ind: Indicator): Promise<Indicator> => {
+    const exists = indicators.some(existing => existing.id === ind.id);
+    if (exists) {
+      return await handleEditIndicator(ind);
+    } else {
+      const { id: _ignoreId, ...rest } = ind;
+      return await handleAddIndicator(rest);
+    }
+  }, [indicators, handleAddIndicator, handleEditIndicator]);
   
   const handleDeleteIndicator = useCallback(async (indicatorId: string) => {
     if (!accessControl.canMutateIndicator()) {
@@ -1308,8 +1315,15 @@ const App: React.FC = () => {
         ]
       },
       { 
-        id: 'data_management', title: 'Data Lifecycle', icon: <DataIcon/>,
+        id: 'data_management', title: 'Data & Datasets', icon: <DataIcon/>,
         groups: [ 
+          {
+            id: 'g_dm_periods_datasets', title: 'Periods & Datasets',
+            buttons: [
+              { id: 'b_dm_period_tracking', label: 'Data & Tracking', icon: <TableCellsIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: createViewSetter('data_period_tracking'), tooltip: 'Period spreadsheet grid, Q1 vs Q2 comparison & pivot notes', disabled: !isProjectContext },
+              { id: 'b_dm_datasets', label: 'Datasets', icon: <CollectionIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('datasets_workspace'), tooltip: 'CSV/Excel participant datasets, Pre/Post dropout honesty & disaggregation', disabled: !isProjectContext },
+            ]
+          },
           {
             id: 'g_dm_collection_forms', title: 'Data Collection',
             buttons: [
@@ -1330,8 +1344,14 @@ const App: React.FC = () => {
         ]
       },
       { 
-        id: 'analysis_reporting', title: 'Insights & Outputs', icon: <DocumentReportIcon/>,
+        id: 'analysis_reporting', title: 'Analysis & Reports', icon: <DocumentReportIcon/>,
         groups: [
+          {
+            id: 'g_ar_stats_analysis', title: 'Statistics',
+            buttons: [
+              { id: 'b_ar_analysis_stats', label: 'Analysis & Stats', icon: <ChartBarIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: createViewSetter('analysis_stats'), tooltip: 'Descriptive statistics, paired/independent t-tests & one-way ANOVA', disabled: !isProjectContext },
+            ]
+          },
           {
             id: 'g_ar_dashboards', title: 'Dashboards',
             buttons: [
@@ -1439,12 +1459,11 @@ const App: React.FC = () => {
       return (
         <div className="flex flex-col justify-center items-center h-80 text-center px-4">
           <div className="flex items-center gap-2 mb-3">
-            <span className="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></span>
             <span className="text-sm font-bold tracking-wider text-neutral-800">MEAL INSIGHTS OS</span>
           </div>
           <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-primary mb-3"></div>
           <p className="text-neutral-700 font-medium">Resolving authenticated session and institutional profile...</p>
-          <p className="text-neutral-500 text-xs mt-1">Connecting to Supabase live data store</p>
+          <p className="text-neutral-500 text-xs mt-1">Loading your organisation workspace</p>
         </div>
       );
     }
@@ -1623,12 +1642,22 @@ const App: React.FC = () => {
                   />
                 );
 
+            // V3 Flexible Data & Tracking, Datasets & Statistical Analysis
+            case 'data_period_tracking':
+                return <DataPeriodTrackingView activeProject={activeProject} projectIndicators={projectIndicators} onOpenAddIndicator={() => handleOpenModal('ADD_INDICATOR')} />;
+            case 'datasets_workspace':
+                return <DatasetsWorkspaceView activeProject={activeProject} projectIndicators={projectIndicators} />;
+            case 'analysis_stats':
+                return <StatisticalAnalysisView activeProject={activeProject} projectIndicators={projectIndicators} />;
+
             // Frameworks & Risk
             case 'logframe_designer':
                 return activeProject ? <LogFrameDesignerView 
                             activeProject={activeProject} 
-                            frameworkData={activeLogFrame} 
-                            onSaveFramework={handleSaveLogFrame} 
+                            frameworkData={activeLogFrame}
+                            projectIndicators={projectIndicators}
+                            onSaveFramework={handleSaveLogFrame}
+                            onSaveIndicator={handleUpsertIndicatorFromWorkspace}
                             isLoading={isLoading}
                         /> : <PlaceholderFeatureView featureName="LogFrame Designer" />;
             case 'toc_designer':
@@ -1636,6 +1665,9 @@ const App: React.FC = () => {
                             activeProject={activeProject} 
                             frameworkData={activeTheoryOfChange} 
                             onSaveFramework={handleSaveTheoryOfChange}
+                            onTocGraphSaved={(projId, tocGraph) => {
+                              setProjects(prev => prev.map(p => p.id === projId ? { ...p, tocGraph } : p));
+                            }}
                             isLoading={isLoading}
                         /> : <PlaceholderFeatureView featureName="Theory of Change Visualizer" />;
             case 'results_framework_designer':
@@ -1906,7 +1938,6 @@ const App: React.FC = () => {
         <div className="bg-neutral-900 text-white px-4 py-2 border-b border-neutral-700 text-xs flex flex-wrap justify-between items-center gap-2 print:hidden">
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-2 font-bold tracking-wider text-sm text-primary-300">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
               MEAL INSIGHTS OS
             </div>
             <span className="text-neutral-500">|</span>
@@ -1950,22 +1981,6 @@ const App: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-3">
-          {/* Backend Status Indicator */}
-          <div className="flex items-center gap-1.5">
-            <span className="inline-flex items-center gap-1.5 bg-emerald-950 text-emerald-300 border border-emerald-800 px-2.5 py-0.5 rounded-full text-[11px] font-medium" title="Supabase PostgreSQL Project xojheaczfnlsszghykej connected">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-              Supabase Connected
-            </span>
-            <button
-              onClick={() => setShowDbDetails(prev => !prev)}
-              className="text-[11px] text-neutral-400 hover:text-white underline cursor-pointer"
-            >
-              {showDbDetails ? 'Hide Info' : 'Backend Info'}
-            </button>
-          </div>
-
-          <span className="text-neutral-600">|</span>
-
           {/* User Session & Role Controls */}
           {currentUser ? (
             <div className="flex items-center gap-2">
@@ -1999,36 +2014,6 @@ const App: React.FC = () => {
         </div>
       </div>
 
-      {/* Collapsible Supabase Backend Info Banner */}
-      {showDbDetails && !dismissDbBanner && (
-        <div className="bg-sky-50 border-b border-sky-200 px-4 py-3 text-xs text-sky-950 flex justify-between items-start print:hidden">
-          <div className="flex-1 pr-4 space-y-1.5">
-            <p className="font-bold text-sky-900 flex items-center gap-2">
-              <span className={`w-2 h-2 rounded-full ${dbHealth?.writeAllowed ? 'bg-emerald-500' : 'bg-amber-500'}`}></span>
-              Supabase PostgreSQL Backend: {dbHealth?.writeAllowed ? 'Read & Write Active' : 'Read Active (RLS Enforced)'}
-            </p>
-            <p className="text-sky-800">
-              Project Endpoint: <code className="bg-sky-100 text-sky-900 px-1 py-0.5 rounded font-mono">https://xojheaczfnlsszghykej.supabase.co</code>
-            </p>
-            {dbHealth?.rlsNotice && (
-              <div className="p-2.5 bg-amber-50 border border-amber-300 rounded text-amber-900 text-xs">
-                <span className="font-bold block mb-1">Row-Level Security (RLS) Notice:</span>
-                {dbHealth.rlsNotice}
-              </div>
-            )}
-            <p className="text-sky-700">
-              Live queries directly synchronize with Supabase. Zero mock data or hardcoded demonstration records are active.
-            </p>
-          </div>
-          <button
-            onClick={() => setDismissDbBanner(true)}
-            className="text-sky-800 hover:text-sky-950 font-bold px-2 py-1 bg-sky-100 hover:bg-sky-200 rounded text-xs ml-2 cursor-pointer"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
       {currentUser && currentUser.organisationId && (
         <RibbonBar
           tabs={currentRibbonTabs}
@@ -2039,9 +2024,9 @@ const App: React.FC = () => {
       
       <div className="flex-grow overflow-y-auto">
         {isLoading && modalState.type === null && (
-          <div className="fixed top-12 right-4 bg-neutral-900/90 text-white border border-neutral-700 px-3 py-1.5 rounded-full shadow-lg z-[90] flex items-center gap-2 text-xs backdrop-blur-xs pointer-events-none transition-all">
+          <div className="fixed top-12 right-4 bg-neutral-900/90 text-white border border-neutral-700 px-3 py-1.5 rounded-md shadow-lg z-[90] flex items-center gap-2 text-xs backdrop-blur-xs pointer-events-none transition-all">
             <div className="animate-spin rounded-full h-3 w-3 border-2 border-primary border-t-transparent"></div>
-            <span className="text-neutral-200 font-medium">Syncing with Supabase...</span>
+            <span className="text-neutral-200 font-medium">Saving changes...</span>
           </div>
         )}
         {error && (

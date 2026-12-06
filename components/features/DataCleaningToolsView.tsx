@@ -150,10 +150,25 @@ export const DataCleaningToolsView: React.FC<DataCleaningToolsViewProps> = ({
     if (totalPoints === 0) return { score: 100, completeness: 100, accuracy: 100 };
     const issueCount = qualityIssues.length;
     const accuracy = Math.max(0, Math.round(((totalPoints - issueCount) / totalPoints) * 100));
-    const completeness = 96; // Based on required metadata presence
+
+    let presentFields = 0;
+    const totalExpectedFields = totalPoints * 3;
+    for (const dp of projectPoints) {
+      const hasValue =
+        dp.actualValue !== undefined &&
+        dp.actualValue !== null &&
+        String(dp.actualValue).trim() !== '' &&
+        !(typeof dp.actualValue === 'number' && Number.isNaN(dp.actualValue));
+      const hasValidDate = Boolean(dp.collectionDate && !Number.isNaN(Date.parse(dp.collectionDate)));
+      const hasContext = Boolean((dp.notes && dp.notes.trim()) || (dp.verifiedBy && dp.verifiedBy.trim()));
+      if (hasValue) presentFields++;
+      if (hasValidDate) presentFields++;
+      if (hasContext) presentFields++;
+    }
+    const completeness = totalExpectedFields > 0 ? Math.round((presentFields / totalExpectedFields) * 100) : 100;
     const overall = Math.round((accuracy * 0.6) + (completeness * 0.4));
     return { score: overall, completeness, accuracy };
-  }, [projectPoints.length, qualityIssues.length]);
+  }, [projectPoints, qualityIssues.length]);
 
   const handleResolveIssue = async (issue: DataQualityIssue, action: 'correct' | 'dismiss') => {
     const currentUser = accessControl.getCurrentUser();

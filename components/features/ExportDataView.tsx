@@ -1,7 +1,8 @@
 import React from 'react';
-import { Project, Indicator, DataPoint, IndicatorDataType } from '../../types';
+import { Project, Indicator, DataPoint } from '../../types';
 import Button from '../ui/Button';
 import { DownloadIcon } from '../../constants';
+import { exportRowsToSpreadsheet } from '../../utils/datasetAnalytics';
 
 interface ExportDataViewProps {
   activeProject: Project | null;
@@ -58,23 +59,8 @@ const ExportDataView: React.FC<ExportDataViewProps> = ({ activeProject, projectI
       return;
     }
 
-    const csvHeaders = Object.keys(dataToExport[0]);
-    const csvRows = dataToExport.map(row => 
-      csvHeaders.map(header => `"${String(row[header as keyof typeof row]).replace(/"/g, '""')}"`).join(',')
-    );
-    const csvContent = [csvHeaders.join(','), ...csvRows].join('\n');
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const link = document.createElement('a');
-    const url = URL.createObjectURL(blob);
-    link.setAttribute('href', url);
     const safeProjectName = activeProject.name.replace(/[^a-z0-9]/gi, '_').toLowerCase();
-    link.setAttribute('download', `${safeProjectName}_indicators_data.csv`);
-    link.style.visibility = 'hidden';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    exportRowsToSpreadsheet(`${safeProjectName}_indicators_data`, dataToExport, 'csv');
   };
 
   return (
