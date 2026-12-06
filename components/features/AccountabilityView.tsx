@@ -384,7 +384,7 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-neutral-700 mb-1">Intake Channel</label>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1">Reporting Channel</label>
                 <select className="w-full px-3 py-2 border border-neutral-300 rounded text-xs bg-white" value={channel} onChange={(e) => setChannel(e.target.value as any)}>
                   <option value="Suggestion Box">Suggestion Box</option>
                   <option value="Helpline">Toll-Free Helpline</option>

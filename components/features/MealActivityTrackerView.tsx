@@ -28,6 +28,9 @@ interface MealActivityTrackerViewProps {
   indicators?: Indicator[];
   onSelectProject?: (projectId: string) => void;
   embedded?: boolean;
+  initialScopeMode?: 'all' | 'mine' | 'project';
+  initialActivityType?: 'all' | MealActivityType;
+  titleOverride?: string;
 }
 
 const ACTIVITY_TYPES: Array<{ value: MealActivityType; label: string }> = [
@@ -46,7 +49,10 @@ export const MealActivityTrackerView: React.FC<MealActivityTrackerViewProps> = (
   projects,
   activeProject,
   indicators = [],
-  embedded = false
+  embedded = false,
+  initialScopeMode = 'all',
+  initialActivityType = 'all',
+  titleOverride
 }) => {
   const currentUser = accessControl.getCurrentUser();
   const canCreateOrDelete =
@@ -61,12 +67,24 @@ export const MealActivityTrackerView: React.FC<MealActivityTrackerViewProps> = (
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [scopeProjectId, setScopeProjectId] = useState<string>(activeProject?.id || 'all');
+  const [scopeProjectId, setScopeProjectId] = useState<string>(
+    initialScopeMode === 'all' ? (activeProject?.id || 'all') : (activeProject?.id || 'all')
+  );
+  const [onlyMyTasks, setOnlyMyTasks] = useState<boolean>(initialScopeMode === 'mine');
+  const [activityTypeFilter, setActivityTypeFilter] = useState<'all' | MealActivityType>(initialActivityType);
   const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
   const [viewFilter, setViewFilter] = useState<'all' | 'overdue' | 'upcoming'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | MealActivityStatus>('all');
   const [priorityFilter, setPriorityFilter] = useState<'all' | MealActivityPriority>('all');
   const [searchTerm, setSearchTerm] = useState('');
+
+  useEffect(() => {
+    setOnlyMyTasks(initialScopeMode === 'mine');
+  }, [initialScopeMode]);
+
+  useEffect(() => {
+    setActivityTypeFilter(initialActivityType);
+  }, [initialActivityType]);
 
   // Calendar cursor
   const now = new Date();
@@ -165,7 +183,7 @@ export const MealActivityTrackerView: React.FC<MealActivityTrackerViewProps> = (
   }, [activities, todayIso]);
 
   const filteredActivities = useMemo(() => {
-    return filterMealActivities(activities, {
+    const base = filterMealActivities(activities, {
       projectId: scopeProjectId,
       status: statusFilter,
       priority: priorityFilter,
@@ -173,7 +191,19 @@ export const MealActivityTrackerView: React.FC<MealActivityTrackerViewProps> = (
       searchTerm,
       referenceDateIso: todayIso
     });
-  }, [activities, scopeProjectId, statusFilter, priorityFilter, viewFilter, searchTerm, todayIso]);
+    return base.filter(a => {
+      if (activityTypeFilter !== 'all' && a.activityType !== activityTypeFilter) return false;
+      if (onlyMyTasks) {
+        const matchesId = Boolean(a.assignedToId && a.assignedToId === currentUser.id);
+        const matchesName = Boolean(
+          a.assignedToName && currentUser.name &&
+          a.assignedToName.toLowerCase() === currentUser.name.toLowerCase()
+        );
+        if (!matchesId && !matchesName) return false;
+      }
+      return true;
+    });
+  }, [activities, scopeProjectId, statusFilter, priorityFilter, viewFilter, searchTerm, todayIso, activityTypeFilter, onlyMyTasks, currentUser.id, currentUser.name]);
 
   const calendarCells = useMemo(() => {
     return buildCalendarMonthGrid(calYear, calMonth, filteredActivities);
@@ -185,7 +215,7 @@ export const MealActivityTrackerView: React.FC<MealActivityTrackerViewProps> = (
     setFormProjectId(defaultProj);
     setFormTitle('');
     setFormDescription('');
-    setFormType('monitoring');
+    setFormType(activityTypeFilter !== 'all' ? activityTypeFilter : 'monitoring');
     setFormAssignedId(currentUser.id);
     setFormAssignedName(currentUser.name || '');
     setFormStartDate(todayIso);
@@ -343,7 +373,7 @@ export const MealActivityTrackerView: React.FC<MealActivityTrackerViewProps> = (
             <ClipboardListIcon className="w-5 h-5" />
           </span>
           <div>
-            <h2 className="text-lg font-bold text-neutral-900">MEAL Activity Tracker</h2>
+            <h2 className="text-lg font-bold text-neutral-900">{titleOverride || 'MEAL Activity Tracker'}</h2>
             <p className="text-xs text-neutral-500">
               Schedule monitoring missions, DQA checks, surveys, evaluations, and reporting deliverables with ownership and due dates.
             </p>
@@ -445,6 +475,25 @@ export const MealActivityTrackerView: React.FC<MealActivityTrackerViewProps> = (
           <option value="all">All Priorities</option>
           {PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}
         </select>
+
+        <select
+          value={activityTypeFilter}
+          onChange={(e) => setActivityTypeFilter(e.target.value as any)}
+          className="px-2.5 py-1.5 border border-neutral-300 rounded bg-white text-neutral-800"
+        >
+          <option value="all">All Categories</option>
+          {ACTIVITY_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+        </select>
+
+        <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 border border-neutral-300 rounded bg-white text-neutral-800 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={onlyMyTasks}
+            onChange={(e) => setOnlyMyTasks(e.target.checked)}
+            className="rounded border-neutral-300"
+          />
+          <span>Assigned to me</span>
+        </label>
 
         <input
           type="text"

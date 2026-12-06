@@ -81,7 +81,7 @@ export interface Indicator {
 
   // V3 Flexible Logframe & Calculation Mode
   logframeItemId?: string | null;
-  calculationMode?: 'manual_aggregate' | 'dataset_pre_post' | 'dataset_aggregate';
+  calculationMode?: 'manual_aggregate' | 'dataset_aggregate';
   unit?: string;
   direction?: 'increase' | 'decrease' | 'maintain';
 }
@@ -863,10 +863,13 @@ export interface IndicatorEntry {
 
 export type DatasetSourceType = 'manual' | 'csv_upload' | 'google_sheets';
 
+export type DatasetColumnType = 'text' | 'number' | 'date' | 'categorical' | 'boolean' | 'formula';
+
 export interface DatasetColumnSchema {
   key: string;
   label: string;
-  type: 'text' | 'number' | 'date' | 'categorical';
+  type: DatasetColumnType;
+  formulaExpression?: string;
 }
 
 export interface Dataset {
@@ -888,14 +891,60 @@ export interface DatasetRow {
   updatedAt?: string;
 }
 
+export type DatasetAnomalyType =
+  | 'outlier_mild'
+  | 'outlier_extreme'
+  | 'type_mismatch'
+  | 'missing_spike'
+  | 'duplicate_row';
+
+export type DatasetAnomalySeverity = 'info' | 'warning' | 'critical';
+
+export type DatasetAnomalyStatus = 'open' | 'verified_ignored' | 'resolved';
+
+export interface DatasetAnomaly {
+  id: string;
+  datasetId: string;
+  rowId: string | null;
+  columnKey: string;
+  anomalyType: DatasetAnomalyType;
+  severity: DatasetAnomalySeverity;
+  message: string;
+  status: DatasetAnomalyStatus;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface IndicatorPeriodAnomalyAlert {
+  indicatorId: string;
+  indicatorName: string;
+  reportingPeriodId: string;
+  reportingPeriodName: string;
+  previousPeriodName: string;
+  previousValue: number;
+  currentValue: number;
+  percentChange: number;
+  message: string;
+}
+
+export type DatasetAggregationType =
+  | 'count'
+  | 'sum'
+  | 'average'
+  | 'median'
+  | 'pct_meeting_condition';
+
+export type DatasetConditionOperator = '>=' | '>' | '<=' | '<' | '=' | '!=';
+
+export type DatasetBlankHandling = 'exclude' | 'include_in_denominator';
+
 export interface IndicatorDatasetMappingConfig {
-  participantIdCol?: string;
-  intakeCol?: string;
-  exitCol?: string;
-  timepointCol?: string;
-  valueCol?: string;
-  successThreshold?: number;
-  successRule?: 'gte_threshold' | 'lte_threshold' | 'improved' | 'improved_decrease' | 'dropped_by_pct';
+  aggregationType: DatasetAggregationType;
+  targetColumn?: string;
+  periodColumn?: string;
+  conditionOperator?: DatasetConditionOperator;
+  conditionValue?: string | number;
+  blankHandling?: DatasetBlankHandling;
   disaggregationCols: string[];
 }
 
@@ -907,3 +956,4 @@ export interface IndicatorDatasetMapping {
   createdAt?: string;
   updatedAt?: string;
 }
+

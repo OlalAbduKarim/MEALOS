@@ -17,9 +17,11 @@ import {
   ProjectObjective, FormQuestionIndicatorLink, MealActivity,
   DocumentVersion, DocumentVersionEntityType, DataQualityAssessmentRecord,
   KoboConnection, KoboProjectLink, KoboFormLink, KoboSyncLog, WorkspaceOverviewMetrics,
-  TocGraph, LogframeItem, ReportingPeriod, IndicatorEntry, Dataset, DatasetRow, IndicatorDatasetMapping
+  TocGraph, LogframeItem, ReportingPeriod, IndicatorEntry, Dataset, DatasetColumnSchema, DatasetRow,
+  IndicatorDatasetMapping, DatasetAnomaly, DatasetAnomalyStatus
 } from '../types';
 import { normalizeIndicatorDataType, parsePersistedStatusThresholds, resolveStatusThresholds } from '../utils/mneUtils';
+import { computeDatasetAnomalies } from '../utils/datasetAnalytics';
 
 export interface ApiResponse<T> {
   success: boolean;
@@ -460,7 +462,10 @@ class MealApiClient {
       collectionMethod: d.collection_method || undefined,
       pirsMetadata: d.pirs_metadata || undefined,
       logframeItemId: d.logframe_item_id || null,
-      calculationMode: d.calculation_mode || 'manual_aggregate',
+      calculationMode:
+        d.calculation_mode === 'dataset_aggregate' || d.calculation_mode === 'dataset_pre_post'
+          ? 'dataset_aggregate'
+          : 'manual_aggregate',
       unit: d.unit || d.unit_of_measure,
       direction: d.direction || (d.directionality === 'lower_is_better' ? 'decrease' : d.directionality === 'target_range' ? 'maintain' : 'increase')
     };
@@ -3167,6 +3172,268 @@ class MealApiClient {
       return { success: true, data: { deleted: true }, source: 'supabase' };
     } catch (e: any) {
       return { success: false, error: e.message || 'Failed to delete dataset mapping.' };
+    }
+  }
+
+  // ==================== V4 DATASET ANOMALIES & PERIOD CHECKS ====================
+  private mapDatasetAnomalyRow(d: any): DatasetAnomaly {
+    return {
+      id: d.id,
+      datasetId: d.dataset_id,
+      rowId: d.row_id || null,
+      columnKey: d.column_key || '',
+      anomalyType: d.anomaly_type,
+      severity: d.severity,
+      message: d.message,
+      status: d.status || 'open',
+      createdAt: d.created_at,
+      updatedAt: d.updated_at
+    };
+  }
+
+  async getDatasetAnomalies(
+    datasetId: string,
+    status: DatasetAnomalyStatus | 'all' = 'open'
+  ): Promise<ApiResponse<DatasetAnomaly[]>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      let q = supabase
+        .from('dataset_anomalies')
+        .select('*')
+        .eq('dataset_id', datasetId)
+        .order('created_at', { ascending: true });
+      if (status !== 'all') {
+        q = q.eq('status', status);
+      }
+      const { data, error } = await q;
+      if (error) {
+        if (isMissingTableError(error)) {
+          return {
+            success: false,
+            error: 'Run supabase_migrations_v4_anomalies.sql in Supabase to enable persisted anomaly tracking.'
+          };
+        }
+        return { success: false, error: error.message };
+      }
+      return {
+        success: true,
+        data: (data || []).map((d: any) => this.mapDatasetAnomalyRow(d)),
+        source: 'supabase'
+      };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to load dataset anomalies.' };
+    }
+  }
+
+  async updateDatasetAnomalyStatus(
+    id: string,
+    status: DatasetAnomalyStatus
+  ): Promise<ApiResponse<DatasetAnomaly>> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    try {
+      // Handle ephemeral local IDs gracefully if V4 SQL hasn't been executed yet
+      if (id.startsWith('local_anom_')) {
+        return {
+          success: true,
+          data: {
+            id,
+            datasetId: '',
+            rowId: null,
+            columnKey: '',
+            anomalyType: 'outlier_mild',
+            severity: 'warning',
+            message: '',
+            status
+          }
+        };
+      }
+      const { data, error } = await supabase
+        .from('dataset_anomalies')
+        .update({ status, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select('*')
+        .maybeSingle();
+      if (error) return { success: false, error: error.message };
+      if (!data) return { success: false, error: 'Anomaly could not be verified after updating.' };
+      return {
+        success: true,
+        data: this.mapDatasetAnomalyRow(data),
+        source: 'supabase'
+      };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to update anomaly status.' };
+    }
+  }
+
+  async runDatasetHealthCheck(
+    datasetId: string,
+    rowsFallback?: DatasetRow[],
+    schemaFallback?: DatasetColumnSchema[]
+  ): Promise<ApiResponse<DatasetAnomaly[]> & { migrationPending?: boolean }> {
+    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+
+    // 1. Primary path: Invoke Supabase Edge Function `analyze-dataset`
+    try {
+      const { data: fnData, error: fnErr } = await supabase.functions.invoke('analyze-dataset', {
+        body: { datasetId }
+      });
+      if (!fnErr && fnData?.success) {
+        const mapped = Array.isArray(fnData.data)
+          ? fnData.data.map((d: any) => this.mapDatasetAnomalyRow(d))
+          : [];
+        return { success: true, data: mapped, source: 'supabase' };
+      }
+    } catch {
+      // Edge function may not be deployed yet; proceed to direct Supabase reconciliation
+    }
+
+    // 2. Fallback reconciliation using the same rules against Supabase `dataset_anomalies`
+    try {
+      let rows = rowsFallback;
+      let schema = schemaFallback;
+
+      if (!schema) {
+        const { data: dsData } = await supabase
+          .from('datasets')
+          .select('columns_schema')
+          .eq('id', datasetId)
+          .maybeSingle();
+        schema = Array.isArray(dsData?.columns_schema) ? dsData.columns_schema : [];
+      }
+
+      if (!rows) {
+        const rowsRes = await this.getDatasetRows(datasetId);
+        rows = rowsRes.success && rowsRes.data ? rowsRes.data : [];
+      }
+
+      const detected = computeDatasetAnomalies(datasetId, rows, schema || []);
+
+      const { data: existingData, error: exErr } = await supabase
+        .from('dataset_anomalies')
+        .select('*')
+        .eq('dataset_id', datasetId);
+
+      if (exErr) {
+        if (isMissingTableError(exErr)) {
+          // Table not migrated yet: return client-computed open anomalies so highlights still render cleanly
+          const transient: DatasetAnomaly[] = detected.map((d, idx) => ({
+            ...d,
+            id: `local_anom_${idx}_${d.rowId || 'col'}_${d.columnKey}_${d.anomalyType}`
+          }));
+          return {
+            success: true,
+            data: transient,
+            migrationPending: true
+          };
+        }
+        return { success: false, error: exErr.message };
+      }
+
+      const makeKey = (rowId: string | null, colKey: string, type: string) =>
+        `${rowId ?? 'COLUMN'}::${colKey}::${type}`;
+
+      const existingMap = new Map<string, any>();
+      for (const ex of existingData || []) {
+        existingMap.set(makeKey(ex.row_id || null, ex.column_key || '', ex.anomaly_type), ex);
+      }
+
+      const detectedMap = new Map<string, (typeof detected)[number]>();
+      for (const cand of detected) {
+        detectedMap.set(makeKey(cand.rowId, cand.columnKey, cand.anomalyType), cand);
+      }
+
+      const nowIso = new Date().toISOString();
+      const toResolveIds: string[] = [];
+      const toUpdateOpen: Array<{ id: string; severity: string; message: string }> = [];
+      const toInsert: Array<Record<string, unknown>> = [];
+
+      for (const [k, ex] of existingMap.entries()) {
+        const match = detectedMap.get(k);
+        if (!match) {
+          if (ex.status === 'open') toResolveIds.push(ex.id);
+        } else if (ex.status === 'verified_ignored') {
+          continue;
+        } else if (ex.status !== 'open' || ex.message !== match.message || ex.severity !== match.severity) {
+          toUpdateOpen.push({ id: ex.id, severity: match.severity, message: match.message });
+        }
+      }
+
+      for (const [k, cand] of detectedMap.entries()) {
+        if (!existingMap.has(k)) {
+          toInsert.push({
+            dataset_id: datasetId,
+            row_id: cand.rowId,
+            column_key: cand.columnKey,
+            anomaly_type: cand.anomalyType,
+            severity: cand.severity,
+            message: cand.message,
+            status: 'open',
+            updated_at: nowIso
+          });
+        }
+      }
+
+      if (toResolveIds.length > 0) {
+        await supabase
+          .from('dataset_anomalies')
+          .update({ status: 'resolved', updated_at: nowIso })
+          .in('id', toResolveIds);
+      }
+
+      for (const upd of toUpdateOpen) {
+        await supabase
+          .from('dataset_anomalies')
+          .update({
+            status: 'open',
+            severity: upd.severity,
+            message: upd.message,
+            updated_at: nowIso
+          })
+          .eq('id', upd.id);
+      }
+
+      if (toInsert.length > 0) {
+        for (let i = 0; i < toInsert.length; i += 200) {
+          await supabase.from('dataset_anomalies').insert(toInsert.slice(i, i + 200));
+        }
+      }
+
+      return this.getDatasetAnomalies(datasetId, 'open');
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Dataset health check failed.' };
+    }
+  }
+
+  async checkIndicatorPeriodAnomaly(
+    indicatorId: string,
+    reportingPeriodId: string,
+    actualValue: number | null
+  ): Promise<{
+    flagged: boolean;
+    previousPeriodName?: string;
+    previousValue?: number;
+    percentChange?: number;
+    message?: string;
+  }> {
+    if (!supabase || actualValue === null) return { flagged: false };
+    try {
+      const { data, error } = await supabase.rpc('check_indicator_entry_period_anomaly', {
+        p_indicator_id: indicatorId,
+        p_reporting_period_id: reportingPeriodId,
+        p_actual_value: actualValue
+      });
+      if (error || !data || typeof data !== 'object') return { flagged: false };
+      return {
+        flagged: Boolean((data as any).flagged),
+        previousPeriodName: (data as any).previous_period_name,
+        previousValue:
+          (data as any).previous_value !== undefined ? Number((data as any).previous_value) : undefined,
+        percentChange:
+          (data as any).percent_change !== undefined ? Number((data as any).percent_change) : undefined,
+        message: (data as any).message
+      };
+    } catch {
+      return { flagged: false };
     }
   }
 }

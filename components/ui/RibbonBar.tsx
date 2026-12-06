@@ -11,18 +11,19 @@ interface RibbonBarProps {
 }
 
 const RibbonBar: React.FC<RibbonBarProps> = ({ tabs, activeTabId, onTabSelect }) => {
-  const activeTabData = tabs.find(tab => tab.id === activeTabId);
+  const activeTabData = tabs.find(tab => tab.id === activeTabId) || tabs[0];
+  const resolvedActiveId = activeTabData?.id ?? activeTabId;
 
   return (
     <div className="bg-neutral-200 shadow-md print:hidden">
       {/* Tabs Navigation */}
-      <div className="flex border-b border-neutral-300 px-2">
+      <div className="flex border-b border-neutral-300 px-2 overflow-x-auto">
         {tabs.map(tab => (
           <RibbonTab
             key={tab.id}
             title={tab.title}
             icon={tab.icon}
-            isActive={tab.id === activeTabId}
+            isActive={tab.id === resolvedActiveId}
             onClick={() => onTabSelect(tab.id)}
           />
         ))}

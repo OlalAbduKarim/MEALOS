@@ -141,7 +141,7 @@ const IndicatorForm: React.FC<IndicatorFormProps> = ({ isOpen, onClose, onSubmit
   const aggregationTypeOptions: Option[] = Object.values(AggregationType).map(value => ({ value, label: value }));
   const directionalityOptions: Option[] = [
     { value: 'higher_is_better', label: 'Higher is Better (Standard Progress)' },
-    { value: 'lower_is_better', label: 'Lower is Better (e.g. Mortality / Dropout Rate)' },
+    { value: 'lower_is_better', label: 'Lower is Better (e.g. Defect Rate / Cost / Incidence)' },
     { value: 'target_range', label: 'Target Range (Within Tolerance Bounds)' }
   ];
 

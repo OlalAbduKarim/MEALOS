@@ -26,7 +26,8 @@ import IndicatorCard from './components/IndicatorCard';
 import IndicatorForm from './components/IndicatorForm';
 import DataPointForm from './components/DataPointForm';
 import ProjectForm from './components/ProjectForm';
-import PlaceholderFeatureView from './components/PlaceholderFeatureView';
+import SystemToolsView from './components/features/SystemToolsView';
+import { FEATURE_VIEW_LABELS, getDefaultViewForRibbonTab, getRibbonTabForView } from './utils/navigationUtils';
 
 // Implemented Feature Views
 import ExportDataView from './components/features/ExportDataView'; 
@@ -93,6 +94,33 @@ const GLOBAL_VIEWS: FeatureViewType[] = [
   'evaluation_management',
   'accountability_safeguarding',
   'risk_register'
+];
+
+const PROJECT_REQUIRED_VIEWS: FeatureViewType[] = [
+  'data_period_tracking',
+  'datasets_workspace',
+  'analysis_stats',
+  'form_builder',
+  'form_submissions',
+  'form_templates',
+  'mobile_app_sync',
+  'import_data',
+  'export_data',
+  'data_cleaning_tools',
+  'indicator_tracking_table',
+  'project_map',
+  'ai_insights',
+  'generate_report',
+  'report_templates',
+  'export_visuals',
+  'logframe_designer',
+  'toc_designer',
+  'results_framework_designer',
+  'success_stories_repo',
+  'lessons_learned_tracker',
+  'project_tasks',
+  'stakeholder_meetings',
+  'project_comments'
 ];
 
 const App: React.FC = () => {
@@ -504,16 +532,8 @@ const App: React.FC = () => {
     }
   }, [currentUser, activeOrgId, projectsMeta]);
 
-  useEffect(() => {
-    if (!activeProjectId) { 
-      if (!currentMainView || !GLOBAL_VIEWS.includes(currentMainView)) {
-        setCurrentMainView(null);
-      }
-      if (activeAppScreenTab !== 'home' && (!currentMainView || !GLOBAL_VIEWS.includes(currentMainView))) {
-        setActiveAppScreenTab('home');
-      }
-    }
-  }, [activeProjectId, currentMainView, activeAppScreenTab]);
+  // Intentionally do not force-redirect away from selected ribbon tabs when activeProjectId is null;
+  // renderMainContent presents an inline project selector for project-scoped views instead.
 
   const activeProject = useMemo(() => {
     if (!activeProjectId) return null;
@@ -675,14 +695,21 @@ const App: React.FC = () => {
     mealApiClient.clearCache();
   }, [setActiveProjectId]);
 
-  const handleSelectProject = useCallback((projectId: string) => {
+  const handleSelectProject = useCallback((projectId: string, options?: { stayInView?: boolean }) => {
     confirmNavigation(() => {
       setActiveProjectId(projectId);
-      setCurrentMainView(null);
-      setActiveAppScreenTab('project_home');
-      updateHistory('project_home', null, projectId);
+      if (options?.stayInView) {
+        setActiveAppScreenTab(prevTab => {
+          updateHistory(prevTab, currentMainView, projectId);
+          return prevTab;
+        });
+      } else {
+        setCurrentMainView(null);
+        setActiveAppScreenTab('project_home');
+        updateHistory('project_home', null, projectId);
+      }
     });
-  }, [confirmNavigation, setActiveProjectId, updateHistory]);
+  }, [confirmNavigation, setActiveProjectId, updateHistory, currentMainView]);
 
   const handleGoHome = useCallback(() => {
     confirmNavigation(() => {
@@ -693,50 +720,37 @@ const App: React.FC = () => {
     });
   }, [confirmNavigation, setActiveProjectId, updateHistory]);
 
+  const navigateToView = useCallback((view: FeatureViewType | null, preferredTab?: RibbonTabId) => {
+    confirmNavigation(() => {
+      const targetTab = preferredTab || getRibbonTabForView(view, [
+        { id: 'home', title: 'Application Home', groups: [] },
+        { id: 'meal_workspace', title: 'MEAL Workspace', groups: [] },
+        { id: 'project_home', title: 'Project Space', groups: [] },
+        { id: 'frameworks', title: 'M&E Frameworks', groups: [] },
+        { id: 'data_management', title: 'Data & Datasets', groups: [] },
+        { id: 'analysis_reporting', title: 'Analysis & Reports', groups: [] },
+        { id: 'learning_collaboration', title: 'Learning & Team', groups: [] },
+        { id: 'task_project_management', title: 'Tasks & Workflow', groups: [] },
+        { id: 'admin', title: 'System Admin', groups: [] }
+      ]);
+      setCurrentMainView(view);
+      setActiveAppScreenTab(targetTab);
+      updateHistory(targetTab, view, activeProjectId);
+    });
+  }, [confirmNavigation, updateHistory, activeProjectId]);
+
   const handleTabSelect = useCallback((tabId: RibbonTabId) => {
     confirmNavigation(() => {
       setActiveAppScreenTab(tabId);
-      switch (tabId) {
-        case 'home':
-          setActiveProjectId(null);
-          setCurrentMainView(null);
-          updateHistory('home', null, null);
-          break;
-        case 'meal_workspace':
-          setCurrentMainView('meal_workspace');
-          updateHistory('meal_workspace', 'meal_workspace', activeProjectId);
-          break;
-        case 'project_home':
-          setCurrentMainView(null);
-          updateHistory('project_home', null, activeProjectId);
-          break;
-        case 'frameworks':
-          setCurrentMainView('logframe_designer');
-          updateHistory('frameworks', 'logframe_designer', activeProjectId);
-          break;
-        case 'data_management':
-          setCurrentMainView('data_period_tracking');
-          updateHistory('data_management', 'data_period_tracking', activeProjectId);
-          break;
-        case 'analysis_reporting':
-          setCurrentMainView('analysis_stats');
-          updateHistory('analysis_reporting', 'analysis_stats', activeProjectId);
-          break;
-        case 'learning_collaboration':
-          setCurrentMainView('success_stories_repo');
-          updateHistory('learning_collaboration', 'success_stories_repo', activeProjectId);
-          break;
-        case 'task_project_management':
-          setCurrentMainView('meal_activity_tracker');
-          updateHistory('task_project_management', 'meal_activity_tracker', activeProjectId);
-          break;
-        case 'admin':
-          setCurrentMainView('manage_users');
-          updateHistory('admin', 'manage_users', activeProjectId);
-          break;
-        default:
-          break;
+      if (tabId === 'home') {
+        setActiveProjectId(null);
+        setCurrentMainView(null);
+        updateHistory('home', null, null);
+        return;
       }
+      const nextView = getDefaultViewForRibbonTab(tabId);
+      setCurrentMainView(nextView);
+      updateHistory(tabId, nextView, activeProjectId);
     });
   }, [confirmNavigation, activeProjectId, updateHistory, setActiveProjectId]);
 
@@ -1211,20 +1225,20 @@ const App: React.FC = () => {
         {
           id: 'g_general_tools_home', title: 'General Tools',
           buttons: [
-             { id: 'b_global_meal_workspace_home', label: 'MEAL Workspace', icon: <BriefcaseIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('meal_workspace'); setActiveAppScreenTab('meal_workspace'); updateHistory('meal_workspace', 'meal_workspace', null); }), tooltip: 'Central Organisation & Project MEAL Workspace' },
-             { id: 'b_global_activity_tracker_home', label: 'Activity Tracker', icon: <CalendarIcon className="w-5 h-5 mb-1 text-amber-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('meal_activity_tracker'); setActiveAppScreenTab('home'); updateHistory('home', 'meal_activity_tracker', null); }), tooltip: 'Organisation MEAL Activity & Deadline Tracker' },
-             { id: 'b_global_indicator_lib_home', label: 'Indicator Library', icon: <BookOpenIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('indicator_library'); setActiveAppScreenTab('home'); updateHistory('home', 'indicator_library', null); }), tooltip: 'View all indicators across all projects' },
-             { id: 'b_global_multi_proj_dash_home', label: 'Multi-Project View', icon: <CollectionIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('multi_project_dashboard'); setActiveAppScreenTab('home'); updateHistory('home', 'multi_project_dashboard', null); }), tooltip: 'Compare indicators across multiple projects' },
-             { id: 'b_global_evaluations_home', label: 'Evaluations', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('evaluation_management'); setActiveAppScreenTab('home'); updateHistory('home', 'evaluation_management', null); }), tooltip: 'Portfolio evaluation studies (OECD-DAC)' },
-             { id: 'b_global_fcm_home', label: 'Safeguarding / FCM', icon: <ShieldCheckIcon className="w-5 h-5 mb-1 text-rose-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('accountability_safeguarding'); setActiveAppScreenTab('home'); updateHistory('home', 'accountability_safeguarding', null); }), tooltip: 'Complaints and community feedback mechanism' },
-             { id: 'b_pirs_templates_home', label: 'PIRS Templates', icon: <DocumentDuplicateIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('pirs_templates'); setActiveAppScreenTab('home'); updateHistory('home', 'pirs_templates', null); }), tooltip: 'View PIRS templates (Global)' },
+             { id: 'b_global_meal_workspace_home', label: 'MEAL Workspace', icon: <BriefcaseIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: () => navigateToView('meal_workspace', 'meal_workspace'), tooltip: 'Central Organisation & Project MEAL Workspace' },
+             { id: 'b_global_activity_tracker_home', label: 'Activity Tracker', icon: <CalendarIcon className="w-5 h-5 mb-1 text-amber-600"/>, onClick: () => navigateToView('meal_activity_tracker', 'task_project_management'), tooltip: 'Organisation MEAL Activity & Deadline Tracker' },
+             { id: 'b_global_indicator_lib_home', label: 'Indicator Library', icon: <BookOpenIcon className="w-5 h-5 mb-1"/>, onClick: () => navigateToView('indicator_library', 'project_home'), tooltip: 'View all indicators across all projects' },
+             { id: 'b_global_multi_proj_dash_home', label: 'Multi-Project View', icon: <CollectionIcon className="w-5 h-5 mb-1"/>, onClick: () => navigateToView('multi_project_dashboard', 'analysis_reporting'), tooltip: 'Compare indicators across multiple projects' },
+             { id: 'b_global_evaluations_home', label: 'Evaluations', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: () => navigateToView('evaluation_management', 'learning_collaboration'), tooltip: 'Portfolio evaluation studies (OECD-DAC)' },
+             { id: 'b_global_fcm_home', label: 'Safeguarding / FCM', icon: <ShieldCheckIcon className="w-5 h-5 mb-1 text-rose-600"/>, onClick: () => navigateToView('accountability_safeguarding', 'learning_collaboration'), tooltip: 'Complaints and community feedback mechanism' },
+             { id: 'b_pirs_templates_home', label: 'PIRS Templates', icon: <DocumentDuplicateIcon className="w-5 h-5 mb-1"/>, onClick: () => navigateToView('pirs_templates', 'frameworks'), tooltip: 'View PIRS templates (Global)' },
           ]
         },
          ...(isAdminUser ? [{
             id: 'g_system_access_home', title: 'System Admin',
              buttons: [
-                { id: 'b_admin_users_home', label: 'Users & Roles', icon: <UsersIcon className="w-5 h-5 mb-1"/>, onClick: () => confirmNavigation(() => { setActiveAppScreenTab('admin'); setCurrentMainView('manage_users'); updateHistory('admin', 'manage_users', null); }), tooltip: 'Manage system users and roles (Admin)' },
-                { id: 'b_admin_kobo_home', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600"/>, onClick: () => confirmNavigation(() => { setActiveAppScreenTab('meal_workspace'); setCurrentMainView('kobo_integration'); updateHistory('meal_workspace', 'kobo_integration', null); }), tooltip: 'KoboToolbox & KoboCollect Integration Settings' },
+                { id: 'b_admin_users_home', label: 'Users & Roles', icon: <UsersIcon className="w-5 h-5 mb-1"/>, onClick: () => navigateToView('manage_users', 'admin'), tooltip: 'Manage system users and roles (Admin)' },
+                { id: 'b_admin_kobo_home', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600"/>, onClick: () => navigateToView('kobo_integration', 'meal_workspace'), tooltip: 'KoboToolbox & KoboCollect Integration Settings' },
              ]
          }] : [])
       ]
@@ -1235,23 +1249,20 @@ const App: React.FC = () => {
         {
           id: 'g_mw_hub_home', title: 'Central Workspace',
           buttons: [
-            { id: 'b_mw_open_home', label: 'Workspace Hub', icon: <BriefcaseIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('meal_workspace'); setActiveAppScreenTab('meal_workspace'); updateHistory('meal_workspace', 'meal_workspace', null); }), tooltip: 'Organisation & 16-Section Project MEAL Workspace' },
-            { id: 'b_mw_flow_home', label: 'Flow Map', icon: <ShareIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('programme_flow_map'); setActiveAppScreenTab('meal_workspace'); updateHistory('meal_workspace', 'programme_flow_map', null); }), tooltip: 'Interactive Programme Flow Map' },
-            { id: 'b_mw_pdf_home', label: 'PDF Studio', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('pdf_studio'); setActiveAppScreenTab('meal_workspace'); updateHistory('meal_workspace', 'pdf_studio', null); }), tooltip: 'Professional PDF Dossier & Report Generator' },
-            { id: 'b_mw_tracker_home', label: 'Activity Tracker', icon: <CalendarIcon className="w-5 h-5 mb-1 text-amber-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('meal_activity_tracker'); setActiveAppScreenTab('meal_workspace'); updateHistory('meal_workspace', 'meal_activity_tracker', null); }), tooltip: 'MEAL Activity Scheduler & Calendar' },
-            { id: 'b_mw_kobo_home', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600"/>, onClick: () => confirmNavigation(() => { setCurrentMainView('kobo_integration'); setActiveAppScreenTab('meal_workspace'); updateHistory('meal_workspace', 'kobo_integration', null); }), tooltip: 'KoboToolbox & KoboCollect Integration' },
+            { id: 'b_mw_open_home', label: 'Workspace Hub', icon: <BriefcaseIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: () => navigateToView('meal_workspace', 'meal_workspace'), tooltip: 'Organisation & 16-Section Project MEAL Workspace' },
+            { id: 'b_mw_flow_home', label: 'Flow Map', icon: <ShareIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: () => navigateToView('programme_flow_map', 'meal_workspace'), tooltip: 'Interactive Programme Flow Map' },
+            { id: 'b_mw_pdf_home', label: 'PDF Studio', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: () => navigateToView('pdf_studio', 'meal_workspace'), tooltip: 'Professional PDF Dossier & Report Generator' },
+            { id: 'b_mw_tracker_home', label: 'Activity Tracker', icon: <CalendarIcon className="w-5 h-5 mb-1 text-amber-600"/>, onClick: () => navigateToView('meal_activity_tracker', 'task_project_management'), tooltip: 'MEAL Activity Scheduler & Calendar' },
+            { id: 'b_mw_kobo_home', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600"/>, onClick: () => navigateToView('kobo_integration', 'meal_workspace'), tooltip: 'KoboToolbox & KoboCollect Integration' },
           ]
         }
       ]
     }
-  ], [handleOpenModal, setCurrentMainView, setActiveAppScreenTab, confirmNavigation, updateHistory, canManageProjects, isAdminUser]);
+  ], [handleOpenModal, navigateToView, canManageProjects, isAdminUser]);
 
   const projectScreenRibbonTabs = useMemo((): RibbonTabConfig[] => {
-    const createViewSetter = (view: FeatureViewType | null) => () => {
-      confirmNavigation(() => {
-        setCurrentMainView(view);
-        updateHistory(activeAppScreenTab, view, activeProjectId);
-      });
+    const createViewSetter = (view: FeatureViewType | null, targetTab?: RibbonTabId) => () => {
+      navigateToView(view, targetTab);
     };
     
     const isProjectContext = !!activeProject; 
@@ -1263,11 +1274,11 @@ const App: React.FC = () => {
           {
             id: 'g_mw_project', title: 'Central Workspace',
             buttons: [
-              { id: 'b_mw_hub', label: 'MEAL Hub', icon: <BriefcaseIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: createViewSetter('meal_workspace'), tooltip: 'Open Organisation & 16-Section Project MEAL Workspace' },
-              { id: 'b_mw_flow', label: 'Flow Map', icon: <ShareIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('programme_flow_map'), tooltip: 'Interactive Visual Programme Flow Diagram' },
-              { id: 'b_mw_pdf', label: 'PDF Export', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: createViewSetter('pdf_studio'), tooltip: 'Export Professional Dossiers, Frameworks & Reports to PDF' },
-              { id: 'b_mw_activities', label: 'Activity Tracker', icon: <CalendarIcon className="w-5 h-5 mb-1 text-amber-600"/>, onClick: createViewSetter('meal_activity_tracker'), tooltip: 'MEAL Activity Tracker & Calendar' },
-              { id: 'b_mw_kobo', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600"/>, onClick: createViewSetter('kobo_integration'), tooltip: 'KoboToolbox & KoboCollect Integration' },
+              { id: 'b_mw_hub', label: 'MEAL Hub', icon: <BriefcaseIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: createViewSetter('meal_workspace', 'meal_workspace'), tooltip: 'Open Organisation & 16-Section Project MEAL Workspace' },
+              { id: 'b_mw_flow', label: 'Flow Map', icon: <ShareIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('programme_flow_map', 'meal_workspace'), tooltip: 'Interactive Visual Programme Flow Diagram' },
+              { id: 'b_mw_pdf', label: 'PDF Export', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: createViewSetter('pdf_studio', 'meal_workspace'), tooltip: 'Export Professional Dossiers, Frameworks & Reports to PDF' },
+              { id: 'b_mw_activities', label: 'Activity Tracker', icon: <CalendarIcon className="w-5 h-5 mb-1 text-amber-600"/>, onClick: createViewSetter('meal_activity_tracker', 'task_project_management'), tooltip: 'MEAL Activity Tracker & Calendar' },
+              { id: 'b_mw_kobo', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600"/>, onClick: createViewSetter('kobo_integration', 'meal_workspace'), tooltip: 'KoboToolbox & KoboCollect Integration' },
             ]
           }
         ]
@@ -1279,8 +1290,8 @@ const App: React.FC = () => {
             id: 'g_p_navigation', title: 'Navigation', 
             buttons: [
               { id: 'b_app_home', label: 'App Home', icon: <HomeIcon className="w-5 h-5 mb-1"/>, onClick: handleGoHome, tooltip: 'Back to all projects list' },
-              { id: 'b_view_indicators_main', label: 'Indicators', icon: <ViewListIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter(null), tooltip: 'Show project indicator dashboard (Cards)', disabled: !isProjectContext },
-              { id: 'b_p_indicator_table', label: 'ITT', icon: <TableCellsIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('indicator_tracking_table'), tooltip: 'Interactive Indicator Tracking Table', disabled: !isProjectContext },
+              { id: 'b_view_indicators_main', label: 'Indicators', icon: <ViewListIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter(null, 'project_home'), tooltip: 'Show project indicator dashboard (Cards)' },
+              { id: 'b_p_indicator_table', label: 'ITT', icon: <TableCellsIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('indicator_tracking_table', 'project_home'), tooltip: 'Interactive Indicator Tracking Table' },
             ]
           },
           {
@@ -1293,8 +1304,8 @@ const App: React.FC = () => {
             id: 'g_p_core_indicators', title: 'Indicator Mgt.',
             buttons: [
               { id: 'b_p_add_indicator', label: 'Add Indicator', icon: <PlusIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: () => handleOpenModal('ADD_INDICATOR'), tooltip: 'Define a new indicator for this project (includes target setting, metadata)', disabled: !isProjectContext || !canManageIndicators },
-              { id: 'b_p_indicator_lib', label: 'Global Library', icon: <BookOpenIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('indicator_library'), tooltip: 'Access indicator library (all projects)' },
-              { id: 'b_p_pirs', label: 'PIRS Templates', icon: <DocumentDuplicateIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('pirs_templates'), tooltip: 'View Performance Indicator Reference Sheet templates' },
+              { id: 'b_p_indicator_lib', label: 'Global Library', icon: <BookOpenIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('indicator_library', 'project_home'), tooltip: 'Access indicator library (all projects)' },
+              { id: 'b_p_pirs', label: 'PIRS Templates', icon: <DocumentDuplicateIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('pirs_templates', 'frameworks'), tooltip: 'View Performance Indicator Reference Sheet templates' },
             ]
           },
         ]
@@ -1305,40 +1316,40 @@ const App: React.FC = () => {
           {
             id: 'g_f_design_tools', title: 'Design Tools',
             buttons: [
-              { id: 'b_f_logframe', label: 'LogFrame', icon: <FrameworkIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('logframe_designer'), tooltip: 'Design or view Logistical Framework', disabled: !isProjectContext },
-              { id: 'b_f_toc', label: 'ToC Editor', icon: <LightBulbIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('toc_designer'), tooltip: 'Design or view Theory of Change', disabled: !isProjectContext },
-              { id: 'b_f_results_framework', label: 'Results Chain', icon: <ShareIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('results_framework_designer'), tooltip: 'Design or view Results Chain', disabled: !isProjectContext },
-              { id: 'b_f_programme_flow', label: 'Flow Map', icon: <ShareIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('programme_flow_map'), tooltip: 'Interactive Programme Flow Map & Gap Diagnostics' },
-              { id: 'b_f_risk_register', label: 'Risk Register', icon: <ShieldCheckIcon className="w-5 h-5 mb-1 text-amber-500"/>, onClick: createViewSetter('risk_register'), tooltip: '5x5 Risk matrix, mitigations & early warning triggers', disabled: !isProjectContext },
+              { id: 'b_f_logframe', label: 'LogFrame', icon: <FrameworkIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('logframe_designer', 'frameworks'), tooltip: 'Design or view Logistical Framework' },
+              { id: 'b_f_toc', label: 'ToC Editor', icon: <LightBulbIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('toc_designer', 'frameworks'), tooltip: 'Design or view Theory of Change' },
+              { id: 'b_f_results_framework', label: 'Results Chain', icon: <ShareIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('results_framework_designer', 'frameworks'), tooltip: 'Design or view Results Chain' },
+              { id: 'b_f_programme_flow', label: 'Flow Map', icon: <ShareIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('programme_flow_map', 'meal_workspace'), tooltip: 'Interactive Programme Flow Map & Gap Diagnostics' },
+              { id: 'b_f_risk_register', label: 'Risk Register', icon: <ShieldCheckIcon className="w-5 h-5 mb-1 text-amber-500"/>, onClick: createViewSetter('risk_register', 'frameworks'), tooltip: '5x5 Risk matrix, mitigations & early warning triggers' },
             ]
           }
         ]
       },
       { 
-        id: 'data_management', title: 'Data & Datasets', icon: <DataIcon/>,
+        id: 'data_management', title: 'Data & Sheets', icon: <DataIcon/>,
         groups: [ 
           {
-            id: 'g_dm_periods_datasets', title: 'Periods & Datasets',
+            id: 'g_dm_periods_datasets', title: 'Periods & Data Sheets',
             buttons: [
-              { id: 'b_dm_period_tracking', label: 'Data & Tracking', icon: <TableCellsIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: createViewSetter('data_period_tracking'), tooltip: 'Period spreadsheet grid, Q1 vs Q2 comparison & pivot notes', disabled: !isProjectContext },
-              { id: 'b_dm_datasets', label: 'Datasets', icon: <CollectionIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('datasets_workspace'), tooltip: 'CSV/Excel participant datasets, Pre/Post dropout honesty & disaggregation', disabled: !isProjectContext },
+              { id: 'b_dm_period_tracking', label: 'Period Tracker', icon: <TableCellsIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: createViewSetter('data_period_tracking', 'data_management'), tooltip: 'Period reporting grid, manual or sheet-linked indicators & period comparison' },
+              { id: 'b_dm_datasets', label: 'Data Sheets', icon: <CollectionIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('datasets_workspace', 'data_management'), tooltip: 'Excel-like Data Sheets, formula columns, CSV/Excel import & pivot breakdowns' },
             ]
           },
           {
             id: 'g_dm_collection_forms', title: 'Data Collection',
             buttons: [
-              { id: 'b_dm_form_builder', label: 'Form Builder', icon: <PencilAltIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('form_builder'), tooltip: 'Design data collection forms', disabled: !isProjectContext },
-              { id: 'b_dm_submissions_queue', label: 'Submissions', icon: <ShieldCheckIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('form_submissions'), tooltip: 'Review and approve field submissions', disabled: !isProjectContext },
-              { id: 'b_dm_form_templates', label: 'Form Templates', icon: <DocumentDuplicateIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('form_templates'), tooltip: 'Use preloaded standard templates', disabled: !isProjectContext },
-              { id: 'b_dm_mobile_sync', label: 'Mobile/Offline', icon: <DevicePhoneMobileIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('mobile_app_sync'), tooltip: 'Mobile data collection settings', disabled: !isProjectContext },
+              { id: 'b_dm_form_builder', label: 'Form Builder', icon: <PencilAltIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('form_builder', 'data_management'), tooltip: 'Design data collection forms' },
+              { id: 'b_dm_submissions_queue', label: 'Submissions', icon: <ShieldCheckIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('form_submissions', 'data_management'), tooltip: 'Review and approve field submissions' },
+              { id: 'b_dm_form_templates', label: 'Form Templates', icon: <DocumentDuplicateIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('form_templates', 'data_management'), tooltip: 'Use preloaded standard templates' },
+              { id: 'b_dm_mobile_sync', label: 'Mobile/Offline', icon: <DevicePhoneMobileIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('mobile_app_sync', 'data_management'), tooltip: 'Mobile data collection settings' },
             ]
           },
           {
             id: 'g_dm_import_export', title: 'Manage Data',
             buttons: [
-              { id: 'b_dm_import_data', label: 'Import Data', icon: <ArrowUpTrayIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('import_data'), tooltip: 'Import data from files (Excel, CSV)', disabled: !isProjectContext },
-              { id: 'b_dm_export_data', label: 'Export Data', icon: <DownloadIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('export_data'), tooltip: 'Export project raw data (CSV)', disabled: !isProjectContext },
-              { id: 'b_dm_data_cleaning', label: 'Data Cleaning', icon: <ShieldCheckIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('data_cleaning_tools'), tooltip: 'Tools for data cleaning and validation', disabled: !isProjectContext },
+              { id: 'b_dm_import_data', label: 'Import Data', icon: <ArrowUpTrayIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('import_data', 'data_management'), tooltip: 'Import data from files (Excel, CSV)' },
+              { id: 'b_dm_export_data', label: 'Export Data', icon: <DownloadIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('export_data', 'data_management'), tooltip: 'Export project raw data (CSV)' },
+              { id: 'b_dm_data_cleaning', label: 'Data Cleaning', icon: <ShieldCheckIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('data_cleaning_tools', 'data_management'), tooltip: 'Tools for data cleaning and validation' },
             ]
           },
         ]
@@ -1349,29 +1360,29 @@ const App: React.FC = () => {
           {
             id: 'g_ar_stats_analysis', title: 'Statistics',
             buttons: [
-              { id: 'b_ar_analysis_stats', label: 'Analysis & Stats', icon: <ChartBarIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: createViewSetter('analysis_stats'), tooltip: 'Descriptive statistics, paired/independent t-tests & one-way ANOVA', disabled: !isProjectContext },
+              { id: 'b_ar_analysis_stats', label: 'Analysis & Stats', icon: <ChartBarIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: createViewSetter('analysis_stats', 'analysis_reporting'), tooltip: 'Descriptive statistics, paired/independent t-tests & one-way ANOVA' },
             ]
           },
           {
             id: 'g_ar_dashboards', title: 'Dashboards',
             buttons: [
-              { id: 'b_ar_view_dashboards', label: 'View Dashboards', icon: <ChartBarIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('view_dashboards'), tooltip: 'Access project dashboards', disabled: !isProjectContext },
-              { id: 'b_ar_multi_proj_dash', label: 'Compare Projects', icon: <CollectionIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('multi_project_dashboard'), tooltip: 'Multi-project comparison dashboard' },
+              { id: 'b_ar_view_dashboards', label: 'View Dashboards', icon: <ChartBarIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('view_dashboards', 'analysis_reporting'), tooltip: 'Access project dashboards' },
+              { id: 'b_ar_multi_proj_dash', label: 'Compare Projects', icon: <CollectionIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('multi_project_dashboard', 'analysis_reporting'), tooltip: 'Multi-project comparison dashboard' },
             ]
           },
            {
             id: 'g_ar_analytics_visuals', title: 'Analytics & Visuals',
             buttons: [
-                { id: 'b_ar_project_map', label: 'GIS / Maps', icon: <MapIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('project_map'), tooltip: 'Interactive GIS spatial project map', disabled: !isProjectContext },
-                { id: 'b_ar_ai_insights', label: 'AI Insights', icon: <SparklesIcon className="w-5 h-5 mb-1 text-secondary"/>, onClick: createViewSetter('ai_insights'), tooltip: 'AI-based insights & recommendations', disabled: !isProjectContext },
-                { id: 'b_ar_export_visuals', label: 'Export Visuals', icon: <DownloadIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('export_visuals'), tooltip: 'Export charts and dashboards', disabled: !isProjectContext },
+                { id: 'b_ar_project_map', label: 'GIS / Maps', icon: <MapIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('project_map', 'analysis_reporting'), tooltip: 'Interactive GIS spatial project map' },
+                { id: 'b_ar_ai_insights', label: 'AI Insights', icon: <SparklesIcon className="w-5 h-5 mb-1 text-secondary"/>, onClick: createViewSetter('ai_insights', 'analysis_reporting'), tooltip: 'Analytical insights & performance diagnostics' },
+                { id: 'b_ar_export_visuals', label: 'Export Visuals', icon: <DownloadIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('export_visuals', 'analysis_reporting'), tooltip: 'Export charts and dashboards' },
             ]
           },
           {
             id: 'g_ar_reporting_docs', title: 'Reporting',
             buttons: [
-               { id: 'b_ar_gen_report', label: 'Generate Report', icon: <DocumentReportIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('generate_report'), tooltip: 'Generate official MEAL reports with frozen snapshots', disabled: !isProjectContext },
-               { id: 'b_ar_report_templates', label: 'Report Templates', icon: <DocumentDuplicateIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('report_templates'), tooltip: 'Manage report templates', disabled: !isProjectContext },
+               { id: 'b_ar_gen_report', label: 'Generate Report', icon: <DocumentReportIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('generate_report', 'analysis_reporting'), tooltip: 'Generate official MEAL reports with frozen snapshots' },
+               { id: 'b_ar_report_templates', label: 'Report Templates', icon: <DocumentDuplicateIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('report_templates', 'analysis_reporting'), tooltip: 'Manage report templates' },
             ]
           },
         ]
@@ -1382,22 +1393,22 @@ const App: React.FC = () => {
             {
                 id: 'g_lc_knowledge', title: 'Knowledge Base',
                 buttons: [
-                    { id: 'b_lc_success_stories', label: 'Success Stories', icon: <BookOpenIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('success_stories_repo'), tooltip: 'Repository of success stories / case studies', disabled: !isProjectContext },
-                    { id: 'b_lc_lessons_learned', label: 'Lessons Learned', icon: <ClipboardListIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('lessons_learned_tracker'), tooltip: 'Track lessons learned', disabled: !isProjectContext },
+                    { id: 'b_lc_success_stories', label: 'Success Stories', icon: <BookOpenIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('success_stories_repo', 'learning_collaboration'), tooltip: 'Repository of success stories / case studies' },
+                    { id: 'b_lc_lessons_learned', label: 'Lessons Learned', icon: <ClipboardListIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('lessons_learned_tracker', 'learning_collaboration'), tooltip: 'Track lessons learned' },
                 ]
             },
             {
                 id: 'g_lc_eval_accountability', title: 'Evaluations & FCM',
                 buttons: [
-                    { id: 'b_lc_evaluations', label: 'Evaluations', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: createViewSetter('evaluation_management'), tooltip: 'Baseline, Midterm, Endline & Impact Evaluations', disabled: !isProjectContext },
-                    { id: 'b_lc_accountability', label: 'Accountability / FCM', icon: <ShieldCheckIcon className="w-5 h-5 mb-1 text-rose-600"/>, onClick: createViewSetter('accountability_safeguarding'), tooltip: 'Feedback & Complaints Response Mechanism (Safeguarding)', disabled: !isProjectContext },
+                    { id: 'b_lc_evaluations', label: 'Evaluations', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: createViewSetter('evaluation_management', 'learning_collaboration'), tooltip: 'Baseline, Midterm, Endline & Impact Evaluations' },
+                    { id: 'b_lc_accountability', label: 'Accountability / FCM', icon: <ShieldCheckIcon className="w-5 h-5 mb-1 text-rose-600"/>, onClick: createViewSetter('accountability_safeguarding', 'learning_collaboration'), tooltip: 'Feedback & Complaints Response Mechanism (Safeguarding)' },
                 ]
             },
             {
                 id: 'g_lc_collab_tools', title: 'Collaboration Tools',
                 buttons: [
-                    { id: 'b_lc_stakeholder_meetings', label: 'Meeting Records', icon: <UsersIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('stakeholder_meetings'), tooltip: 'Log stakeholder meeting records', disabled: !isProjectContext },
-                    { id: 'b_lc_comments_feedback', label: 'Feedback Tool', icon: <ChatAlt2Icon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('project_comments'), tooltip: 'Project feedback and comment tool', disabled: !isProjectContext },
+                    { id: 'b_lc_stakeholder_meetings', label: 'Meeting Records', icon: <UsersIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('stakeholder_meetings', 'learning_collaboration'), tooltip: 'Log stakeholder meeting & learning review records' },
+                    { id: 'b_lc_comments_feedback', label: 'Feedback Tool', icon: <ChatAlt2Icon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('project_comments', 'learning_collaboration'), tooltip: 'Community feedback & complaints mechanism' },
                 ]
             }
         ]
@@ -1408,9 +1419,9 @@ const App: React.FC = () => {
             {
                 id: 'g_tpm_tasks', title: 'Tasks & Milestones',
                 buttons: [
-                    { id: 'b_tpm_activity_tracker', label: 'MEAL Activity Tracker', icon: <CalendarIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: createViewSetter('meal_activity_tracker'), tooltip: 'Create, assign, and track MEAL activities with calendar & overdue alerts' },
-                    { id: 'b_tpm_my_tasks', label: 'My Tasks', icon: <ClipboardListIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('my_tasks'), tooltip: 'View tasks assigned to you' }, 
-                    { id: 'b_tpm_project_tasks', label: 'Project Tasks', icon: <CalendarIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('project_tasks'), tooltip: 'Activity scheduling, timelines for this project', disabled: !isProjectContext },
+                    { id: 'b_tpm_activity_tracker', label: 'MEAL Activity Tracker', icon: <CalendarIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: createViewSetter('meal_activity_tracker', 'task_project_management'), tooltip: 'Create, assign, and track MEAL activities with calendar & overdue alerts' },
+                    { id: 'b_tpm_my_tasks', label: 'My Tasks', icon: <ClipboardListIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('my_tasks', 'task_project_management'), tooltip: 'View tasks assigned to you' }, 
+                    { id: 'b_tpm_project_tasks', label: 'Project Tasks', icon: <CalendarIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('project_tasks', 'task_project_management'), tooltip: 'Activity scheduling, timelines for this project' },
                 ]
             },
         ]
@@ -1421,33 +1432,32 @@ const App: React.FC = () => {
             {
                 id: 'g_admin_user_role', title: 'User & Role Mgt.',
                 buttons: [ 
-                    { id: 'b_admin_manage_users', label: 'Manage Users', icon: <UsersIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('manage_users'), tooltip: 'Manage system users' },
-                    { id: 'b_admin_manage_roles', label: 'Manage Roles', icon: <ShieldCheckIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('manage_roles'), tooltip: 'Manage user roles and permissions' },
+                    { id: 'b_admin_manage_users', label: 'Manage Users', icon: <UsersIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('manage_users', 'admin'), tooltip: 'Manage system users' },
+                    { id: 'b_admin_manage_roles', label: 'Manage Roles', icon: <ShieldCheckIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('manage_roles', 'admin'), tooltip: 'Manage user roles and permissions' },
                 ]
             },
             {
                 id: 'g_admin_security_audit', title: 'Security & Audit',
                 buttons: [
-                    { id: 'b_admin_audit_trail', label: 'Audit Trail', icon: <TerminalIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('audit_trail'), tooltip: 'View system audit logs' },
-                    { id: 'b_admin_backup_recovery', label: 'Backup/Recovery', icon: <ArchiveIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('backup_recovery_tools'), tooltip: 'Manage system backup and recovery' },
+                    { id: 'b_admin_audit_trail', label: 'Audit Trail', icon: <TerminalIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('audit_trail', 'admin'), tooltip: 'View system audit logs' },
+                    { id: 'b_admin_backup_recovery', label: 'Backup/Recovery', icon: <ArchiveIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('backup_recovery_tools', 'admin'), tooltip: 'Manage system backup and recovery' },
                 ]
             },
             {
                 id: 'g_admin_system_integrations', title: 'System & Integrations',
                 buttons: [ 
-                    { id: 'b_admin_localization', label: 'Localization', icon: <GlobeAltIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('localization_settings'), tooltip: 'Multi-language and localization settings' },
-                    { id: 'b_admin_api_mgt', label: 'API Management', icon: <CodeBracketIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('api_management'), tooltip: 'Manage API access for integrations' },
-                    { id: 'b_admin_kobo_proj', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600" />, onClick: createViewSetter('kobo_integration'), tooltip: 'KoboToolbox & KoboCollect Integration Settings' },
+                    { id: 'b_admin_localization', label: 'Localization', icon: <GlobeAltIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('localization_settings', 'admin'), tooltip: 'Organisation currency, date format, and localization settings' },
+                    { id: 'b_admin_api_mgt', label: 'API Management', icon: <CodeBracketIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('api_management', 'admin'), tooltip: 'Manage API & KoboToolbox integration access' },
+                    { id: 'b_admin_kobo_proj', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600" />, onClick: createViewSetter('kobo_integration', 'meal_workspace'), tooltip: 'KoboToolbox & KoboCollect Integration Settings' },
                 ]
             }
         ]
       }] : [])
     ];
-  }, [activeProject, handleOpenModal, handleGoHome, setCurrentMainView, setActiveAppScreenTab, confirmNavigation, updateHistory, activeAppScreenTab, activeProjectId, canManageProjects, canManageIndicators, isAdminUser]); 
+  }, [activeProject, handleOpenModal, handleGoHome, navigateToView, canManageProjects, canManageIndicators, isAdminUser]); 
   
   const currentRibbonTabs = useMemo(() => {
-    const isGlobalViewActive = currentMainView && GLOBAL_VIEWS.includes(currentMainView);
-    if (activeProject || isGlobalViewActive) {
+    if (activeProject || currentMainView !== null) {
       return projectScreenRibbonTabs;
     }
     return homeScreenRibbonTabs;
@@ -1511,8 +1521,50 @@ const App: React.FC = () => {
       );
     }
     
-    // Handle specific implemented views
-    if (activeProject || (currentMainView && GLOBAL_VIEWS.includes(currentMainView))) { 
+    const renderSelectProjectPrompt = (viewLabel: string) => (
+      <div className="max-w-xl mx-auto my-10 bg-white border border-neutral-200 rounded-xl shadow-xs p-6 text-center space-y-4">
+        <BriefcaseIcon className="w-10 h-10 text-primary mx-auto" />
+        <div>
+          <h3 className="text-lg font-bold text-neutral-900">Select a Project for {viewLabel}</h3>
+          <p className="text-xs text-neutral-600 mt-1">
+            Choose one of your organisation&apos;s projects below to open {viewLabel} directly.
+          </p>
+        </div>
+        {projects.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-left pt-1">
+            {projects.map(proj => (
+              <button
+                key={proj.id}
+                type="button"
+                onClick={() => handleSelectProject(proj.id, { stayInView: true })}
+                className="p-3 rounded-lg border border-neutral-200 hover:border-primary-400 hover:bg-primary-50/40 transition cursor-pointer"
+              >
+                <div className="font-semibold text-xs text-neutral-900 truncate">{proj.name}</div>
+                <div className="text-[11px] text-neutral-500 mt-0.5 truncate">
+                  {proj.sector || 'General'} · {proj.status || 'Active'}
+                </div>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <p className="text-xs text-neutral-500">No projects exist in your organisation yet.</p>
+            {canManageProjects && (
+              <Button size="sm" variant="primary" onClick={() => handleOpenModal('CREATE_PROJECT')}>
+                Create First Project
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+
+    if (currentMainView && PROJECT_REQUIRED_VIEWS.includes(currentMainView) && !activeProject) {
+      return renderSelectProjectPrompt(FEATURE_VIEW_LABELS[currentMainView] || 'this Workspace Section');
+    }
+
+    // Handle all implemented views (project-scoped & global)
+    if (currentMainView) {
         switch(currentMainView) {
             case 'meal_workspace':
                 return (
@@ -1528,13 +1580,8 @@ const App: React.FC = () => {
                     resultsChain={activeResultsChain}
                     successStories={successStories}
                     lessonsLearned={lessonsLearned}
-                    onSelectProject={handleSelectProject}
-                    onNavigateView={(view) => {
-                      confirmNavigation(() => {
-                        setCurrentMainView(view);
-                        updateHistory(activeAppScreenTab, view, activeProjectId);
-                      });
-                    }}
+                    onSelectProject={(pid) => handleSelectProject(pid, { stayInView: true })}
+                    onNavigateView={(view) => navigateToView(view)}
                     onOpenModal={handleOpenModal}
                     onOrganisationUpdated={(updatedOrg) => setCurrentOrganisation(updatedOrg)}
                     onSwitchOrganisationPlatformAdmin={handleOrgChange}
@@ -1550,7 +1597,42 @@ const App: React.FC = () => {
                     projects={projects}
                     activeProject={activeProject}
                     indicators={portfolioIndicators.length > 0 ? portfolioIndicators : indicators}
-                    onSelectProject={handleSelectProject}
+                    onSelectProject={(pid) => handleSelectProject(pid, { stayInView: true })}
+                    initialScopeMode="all"
+                  />
+                );
+            case 'my_tasks':
+                return (
+                  <MealActivityTrackerView
+                    projects={projects}
+                    activeProject={activeProject}
+                    indicators={portfolioIndicators.length > 0 ? portfolioIndicators : indicators}
+                    onSelectProject={(pid) => handleSelectProject(pid, { stayInView: true })}
+                    initialScopeMode="mine"
+                    titleOverride="My Assigned MEAL Tasks"
+                  />
+                );
+            case 'project_tasks':
+                return (
+                  <MealActivityTrackerView
+                    projects={projects}
+                    activeProject={activeProject}
+                    indicators={projectIndicators}
+                    onSelectProject={(pid) => handleSelectProject(pid, { stayInView: true })}
+                    initialScopeMode="project"
+                    titleOverride={`Project Tasks — ${activeProject?.name || ''}`}
+                  />
+                );
+            case 'stakeholder_meetings':
+                return (
+                  <MealActivityTrackerView
+                    projects={projects}
+                    activeProject={activeProject}
+                    indicators={projectIndicators}
+                    onSelectProject={(pid) => handleSelectProject(pid, { stayInView: true })}
+                    initialScopeMode="project"
+                    initialActivityType="learning"
+                    titleOverride={`Meeting & Learning Review Log — ${activeProject?.name || ''}`}
                   />
                 );
             case 'programme_flow_map':
@@ -1560,13 +1642,8 @@ const App: React.FC = () => {
                     activeProject={activeProject}
                     activeIndicators={projectIndicators}
                     activeDataPoints={dataPoints}
-                    onSelectProject={handleSelectProject}
-                    onNavigateView={(view) => {
-                      confirmNavigation(() => {
-                        setCurrentMainView(view);
-                        updateHistory(activeAppScreenTab, view, activeProjectId);
-                      });
-                    }}
+                    onSelectProject={(pid) => handleSelectProject(pid, { stayInView: true })}
+                    onNavigateView={(view) => navigateToView(view)}
                     onOpenModal={handleOpenModal}
                   />
                 );
@@ -1584,34 +1661,38 @@ const App: React.FC = () => {
                     organisation={currentOrganisation}
                     projects={projects}
                     activeProject={activeProject}
-                    onSelectProject={handleSelectProject}
-                    onNavigateView={(view) => {
-                      confirmNavigation(() => {
-                        setCurrentMainView(view);
-                        updateHistory(activeAppScreenTab, view, activeProjectId);
-                      });
-                    }}
+                    onSelectProject={(pid) => handleSelectProject(pid, { stayInView: true })}
+                    onNavigateView={(view) => navigateToView(view)}
                   />
                 );
             // Data Lifecycle & Collection
             case 'form_builder':
-                return <FormBuilderView activeProject={activeProject} projectIndicators={projectIndicators} onNavigateToSubmissions={() => setCurrentMainView('form_submissions')} />;
+                return <FormBuilderView activeProject={activeProject} projectIndicators={projectIndicators} onNavigateToSubmissions={() => navigateToView('form_submissions', 'data_management')} />;
             case 'form_submissions':
                 return <FormSubmissionsView activeProject={activeProject} projectIndicators={projectIndicators} onAddDataPoint={handleAddDataPointRaw} />;
             case 'form_templates':
-                return <FormTemplatesView activeProject={activeProject} />;
+                return <FormTemplatesView activeProject={activeProject} onUseTemplateComplete={() => navigateToView('form_builder', 'data_management')} />;
             case 'mobile_app_sync':
                 return <MobileAppSyncView activeProject={activeProject} />;
             case 'import_data':
-                return <ImportDataView activeProject={activeProject} projectIndicators={projectIndicators} onImportComplete={() => setCurrentMainView(null)} onAddDataPoint={handleAddDataPointRaw} />;
+                return <ImportDataView activeProject={activeProject} projectIndicators={projectIndicators} onImportComplete={() => navigateToView(null, 'project_home')} onAddDataPoint={handleAddDataPointRaw} />;
             case 'export_data':
-                return activeProject ? <ExportDataView activeProject={activeProject} projectIndicators={projectIndicators} allDataPoints={dataPoints} /> : <PlaceholderFeatureView featureName="Export Data" />;
+                return <ExportDataView activeProject={activeProject!} projectIndicators={projectIndicators} allDataPoints={dataPoints} />;
             case 'data_cleaning_tools':
                 return <DataCleaningToolsView activeProject={activeProject} projectIndicators={projectIndicators} allDataPoints={dataPoints} onUpdateDataPoint={handleUpdateDataPointRaw} />;
             
             // Analytics, Dashboards & Visuals
             case 'indicator_tracking_table':
-                return activeProject ? <IndicatorTrackingTableView projectIndicators={projectIndicators} allDataPoints={dataPoints} activeProjectName={activeProject.name} /> : <PlaceholderFeatureView featureName="Indicator Tracking Table" />;
+                return <IndicatorTrackingTableView projectIndicators={projectIndicators} allDataPoints={dataPoints} activeProjectName={activeProject!.name} />;
+            case 'indicator_library':
+                return isPortfolioLoading ? (
+                  <div className="p-12 text-center bg-white rounded-lg border border-neutral-200 m-6">
+                    <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-2" />
+                    <p className="text-xs text-neutral-500">Loading organisation indicator library...</p>
+                  </div>
+                ) : (
+                  <IndicatorLibraryView allIndicators={portfolioIndicators} allProjects={projects} />
+                );
             case 'multi_project_dashboard':
             case 'view_dashboards':
                 return isPortfolioLoading ? (
@@ -1620,12 +1701,12 @@ const App: React.FC = () => {
                     <p className="text-xs text-neutral-500">Loading organisation portfolio indicators...</p>
                   </div>
                 ) : (
-                  <MultiProjectDashboardView projects={projects} indicators={portfolioIndicators} dataPoints={portfolioDataPoints} onSelectProject={handleSelectProject} />
+                  <MultiProjectDashboardView projects={projects} indicators={portfolioIndicators} dataPoints={portfolioDataPoints} onSelectProject={(pid) => handleSelectProject(pid)} />
                 );
             case 'project_map':
                 return <ProjectMapView activeProject={activeProject} />;
             case 'ai_insights':
-                return activeProject ? <AIInsightsView activeProject={activeProject} projectIndicators={projectIndicators} /> : <PlaceholderFeatureView featureName="AI Insights" />;
+                return <AIInsightsView activeProject={activeProject!} projectIndicators={projectIndicators} />;
             case 'generate_report':
             case 'report_templates':
             case 'export_visuals':
@@ -1635,48 +1716,70 @@ const App: React.FC = () => {
                     projectIndicators={projectIndicators}
                     allDataPoints={dataPoints}
                     successStories={successStories}
-                    onOpenPdfStudio={() => confirmNavigation(() => {
-                      setCurrentMainView('pdf_studio');
-                      updateHistory(activeAppScreenTab, 'pdf_studio', activeProjectId);
-                    })}
+                    onOpenPdfStudio={() => navigateToView('pdf_studio', 'meal_workspace')}
                   />
                 );
 
             // V3 Flexible Data & Tracking, Datasets & Statistical Analysis
             case 'data_period_tracking':
-                return <DataPeriodTrackingView activeProject={activeProject} projectIndicators={projectIndicators} onOpenAddIndicator={() => handleOpenModal('ADD_INDICATOR')} />;
+                return (
+                  <DataPeriodTrackingView
+                    activeProject={activeProject}
+                    projectIndicators={projectIndicators}
+                    onOpenAddIndicator={() => handleOpenModal('ADD_INDICATOR')}
+                    onNavigateView={(view) => navigateToView(view)}
+                  />
+                );
             case 'datasets_workspace':
-                return <DatasetsWorkspaceView activeProject={activeProject} projectIndicators={projectIndicators} />;
+                return (
+                  <DatasetsWorkspaceView
+                    activeProject={activeProject}
+                    projectIndicators={projectIndicators}
+                    onNavigateView={(view) => navigateToView(view)}
+                  />
+                );
             case 'analysis_stats':
-                return <StatisticalAnalysisView activeProject={activeProject} projectIndicators={projectIndicators} />;
+                return (
+                  <StatisticalAnalysisView
+                    activeProject={activeProject}
+                    projectIndicators={projectIndicators}
+                    onNavigateView={(view) => navigateToView(view)}
+                  />
+                );
 
             // Frameworks & Risk
             case 'logframe_designer':
-                return activeProject ? <LogFrameDesignerView 
-                            activeProject={activeProject} 
-                            frameworkData={activeLogFrame}
-                            projectIndicators={projectIndicators}
-                            onSaveFramework={handleSaveLogFrame}
-                            onSaveIndicator={handleUpsertIndicatorFromWorkspace}
-                            isLoading={isLoading}
-                        /> : <PlaceholderFeatureView featureName="LogFrame Designer" />;
+                return (
+                  <LogFrameDesignerView 
+                    activeProject={activeProject!} 
+                    frameworkData={activeLogFrame}
+                    projectIndicators={projectIndicators}
+                    onSaveFramework={handleSaveLogFrame}
+                    onSaveIndicator={handleUpsertIndicatorFromWorkspace}
+                    isLoading={isLoading}
+                  />
+                );
             case 'toc_designer':
-                return activeProject ? <TheoryOfChangeVisualizer 
-                            activeProject={activeProject} 
-                            frameworkData={activeTheoryOfChange} 
-                            onSaveFramework={handleSaveTheoryOfChange}
-                            onTocGraphSaved={(projId, tocGraph) => {
-                              setProjects(prev => prev.map(p => p.id === projId ? { ...p, tocGraph } : p));
-                            }}
-                            isLoading={isLoading}
-                        /> : <PlaceholderFeatureView featureName="Theory of Change Visualizer" />;
+                return (
+                  <TheoryOfChangeVisualizer 
+                    activeProject={activeProject!} 
+                    frameworkData={activeTheoryOfChange} 
+                    onSaveFramework={handleSaveTheoryOfChange}
+                    onTocGraphSaved={(projId, tocGraph) => {
+                      setProjects(prev => prev.map(p => p.id === projId ? { ...p, tocGraph } : p));
+                    }}
+                    isLoading={isLoading}
+                  />
+                );
             case 'results_framework_designer':
-                return activeProject ? <ResultsChainEditor 
-                            activeProject={activeProject} 
-                            frameworkData={activeResultsChain} 
-                            onSaveFramework={handleSaveResultsChain}
-                            isLoading={isLoading}
-                        /> : <PlaceholderFeatureView featureName="Results Chain Editor" />;
+                return (
+                  <ResultsChainEditor 
+                    activeProject={activeProject!} 
+                    frameworkData={activeResultsChain} 
+                    onSaveFramework={handleSaveResultsChain}
+                    isLoading={isLoading}
+                  />
+                );
             case 'risk_register':
                 return <RiskRegisterView activeProject={activeProject} />;
             case 'pirs_templates':
@@ -1684,25 +1787,30 @@ const App: React.FC = () => {
 
             // Evaluation, Accountability & Learning
             case 'evaluation_management':
-                return <EvaluationManagementView activeProject={activeProject} projects={projects} onSelectProject={handleSelectProject} />;
+                return <EvaluationManagementView activeProject={activeProject} projects={projects} onSelectProject={(pid) => handleSelectProject(pid, { stayInView: true })} />;
             case 'accountability_safeguarding':
+            case 'project_comments':
                 return <AccountabilityView activeProject={activeProject} />;
             case 'success_stories_repo':
-                return activeProject ? <SuccessStoriesRepoView 
-                            successStories={successStories} 
-                            activeProjectName={activeProject.name} 
-                            activeProjectId={activeProject.id}
-                            onOpenModal={(type, data) => handleOpenModal(type, data)}
-                            onDeleteStory={handleDeleteSuccessStory} 
-                        /> : <PlaceholderFeatureView featureName="Success Stories Repository" />;
+                return (
+                  <SuccessStoriesRepoView 
+                    successStories={successStories} 
+                    activeProjectName={activeProject!.name} 
+                    activeProjectId={activeProject!.id}
+                    onOpenModal={(type, data) => handleOpenModal(type, data)}
+                    onDeleteStory={handleDeleteSuccessStory} 
+                  />
+                );
             case 'lessons_learned_tracker':
-                return activeProject ? <LessonsLearnedTrackerView 
-                            lessonsLearned={lessonsLearned} 
-                            activeProjectName={activeProject.name} 
-                            activeProjectId={activeProject.id}
-                            onOpenModal={(type, data) => handleOpenModal(type, data)}
-                            onDeleteLesson={handleDeleteLessonLearned}
-                        /> : <PlaceholderFeatureView featureName="Lessons Learned Tracker" />;
+                return (
+                  <LessonsLearnedTrackerView 
+                    lessonsLearned={lessonsLearned} 
+                    activeProjectName={activeProject!.name} 
+                    activeProjectId={activeProject!.id}
+                    onOpenModal={(type, data) => handleOpenModal(type, data)}
+                    onDeleteLesson={handleDeleteLessonLearned}
+                  />
+                );
 
             // Admin & Governance
             case 'manage_users':
@@ -1710,136 +1818,47 @@ const App: React.FC = () => {
                 return <UserManagementView currentRole={activeRole} onRoleChange={handleRoleChange} />;
             case 'audit_trail':
                 return <AuditTrailView activeProject={activeProject} />;
+            case 'localization_settings':
+            case 'backup_recovery_tools':
+            case 'api_management':
+                return (
+                  <SystemToolsView
+                    mode={currentMainView}
+                    organisation={currentOrganisation}
+                    activeProject={activeProject}
+                    projects={projects}
+                    indicators={projectIndicators}
+                    dataPoints={dataPoints}
+                    onOrganisationUpdated={(updatedOrg) => setCurrentOrganisation(updatedOrg)}
+                    onNavigateView={(view) => navigateToView(view)}
+                  />
+                );
+            default:
+                return (
+                  <MealWorkspaceView
+                    organisation={currentOrganisation}
+                    organisations={organisations}
+                    projects={projects}
+                    activeProject={activeProject}
+                    projectIndicators={projectIndicators}
+                    projectDataPoints={dataPoints}
+                    theoryOfChange={activeTheoryOfChange}
+                    logFrame={activeLogFrame}
+                    resultsChain={activeResultsChain}
+                    successStories={successStories}
+                    lessonsLearned={lessonsLearned}
+                    onSelectProject={(pid) => handleSelectProject(pid, { stayInView: true })}
+                    onNavigateView={(view) => navigateToView(view)}
+                    onOpenModal={handleOpenModal}
+                    onOrganisationUpdated={(updatedOrg) => setCurrentOrganisation(updatedOrg)}
+                    onSwitchOrganisationPlatformAdmin={handleOrgChange}
+                    onSaveTheoryOfChange={handleSaveTheoryOfChange}
+                    onSaveLogFrame={handleSaveLogFrame}
+                    onSaveResultsChain={handleSaveResultsChain}
+                    onEditIndicatorDirect={handleEditIndicator}
+                  />
+                );
         }
-    }
-    // Global views (can be accessed with or without an active project)
-    if (currentMainView === 'meal_workspace') {
-      return (
-        <MealWorkspaceView
-          organisation={currentOrganisation}
-          organisations={organisations}
-          projects={projects}
-          activeProject={activeProject}
-          projectIndicators={projectIndicators}
-          projectDataPoints={dataPoints}
-          theoryOfChange={activeTheoryOfChange}
-          logFrame={activeLogFrame}
-          resultsChain={activeResultsChain}
-          successStories={successStories}
-          lessonsLearned={lessonsLearned}
-          onSelectProject={handleSelectProject}
-          onNavigateView={(view) => {
-            confirmNavigation(() => {
-              setCurrentMainView(view);
-              updateHistory(activeAppScreenTab, view, activeProjectId);
-            });
-          }}
-          onOpenModal={handleOpenModal}
-          onOrganisationUpdated={(updatedOrg) => setCurrentOrganisation(updatedOrg)}
-          onSwitchOrganisationPlatformAdmin={handleOrgChange}
-          onSaveTheoryOfChange={handleSaveTheoryOfChange}
-          onSaveLogFrame={handleSaveLogFrame}
-          onSaveResultsChain={handleSaveResultsChain}
-          onEditIndicatorDirect={handleEditIndicator}
-        />
-      );
-    }
-    if (currentMainView === 'meal_activity_tracker') {
-      return (
-        <MealActivityTrackerView
-          projects={projects}
-          activeProject={activeProject}
-          indicators={portfolioIndicators.length > 0 ? portfolioIndicators : indicators}
-          onSelectProject={handleSelectProject}
-        />
-      );
-    }
-    if (currentMainView === 'programme_flow_map') {
-      return (
-        <ProgrammeFlowMapView
-          projects={projects}
-          activeProject={activeProject}
-          activeIndicators={projectIndicators}
-          activeDataPoints={dataPoints}
-          onSelectProject={handleSelectProject}
-          onNavigateView={(view) => {
-            confirmNavigation(() => {
-              setCurrentMainView(view);
-              updateHistory(activeAppScreenTab, view, activeProjectId);
-            });
-          }}
-          onOpenModal={handleOpenModal}
-        />
-      );
-    }
-    if (currentMainView === 'pdf_studio') {
-      return (
-        <PdfExportStudioView
-          organisation={currentOrganisation}
-          projects={projects}
-          activeProject={activeProject}
-        />
-      );
-    }
-    if (currentMainView === 'kobo_integration') {
-      return (
-        <KoboIntegrationView
-          organisation={currentOrganisation}
-          projects={projects}
-          activeProject={activeProject}
-          onSelectProject={handleSelectProject}
-          onNavigateView={(view) => {
-            confirmNavigation(() => {
-              setCurrentMainView(view);
-              updateHistory(activeAppScreenTab, view, activeProjectId);
-            });
-          }}
-        />
-      );
-    }
-    if (currentMainView === 'indicator_library') {
-      return isPortfolioLoading ? (
-        <div className="p-12 text-center bg-white rounded-lg border border-neutral-200 m-6">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-2" />
-          <p className="text-xs text-neutral-500">Loading organisation indicator library...</p>
-        </div>
-      ) : (
-        <IndicatorLibraryView allIndicators={portfolioIndicators} allProjects={projects} />
-      );
-    }
-    if (currentMainView === 'multi_project_dashboard') {
-      return isPortfolioLoading ? (
-        <div className="p-12 text-center bg-white rounded-lg border border-neutral-200 m-6">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-2" />
-          <p className="text-xs text-neutral-500">Loading organisation portfolio indicators...</p>
-        </div>
-      ) : (
-        <MultiProjectDashboardView projects={projects} indicators={portfolioIndicators} dataPoints={portfolioDataPoints} onSelectProject={handleSelectProject} />
-      );
-    }
-    if (currentMainView === 'evaluation_management') {
-      return <EvaluationManagementView activeProject={activeProject} projects={projects} onSelectProject={handleSelectProject} />;
-    }
-    if (currentMainView === 'accountability_safeguarding') {
-      return <AccountabilityView activeProject={activeProject} />;
-    }
-    if (currentMainView === 'risk_register') {
-      return <RiskRegisterView activeProject={activeProject} />;
-    }
-    if (currentMainView === 'manage_users' || currentMainView === 'manage_roles') {
-      return <UserManagementView currentRole={activeRole} onRoleChange={handleRoleChange} />;
-    }
-    if (currentMainView === 'audit_trail') {
-      return <AuditTrailView activeProject={activeProject} />;
-    }
-    if (currentMainView === 'pirs_templates') {
-      return <PirsTemplatesView pirsTemplates={MOCK_PIRS_TEMPLATES} />;
-    }
-
-
-    // Handle placeholder for other views
-    if (currentMainView) { 
-      return <PlaceholderFeatureView featureName={currentMainView} activeProjectName={activeProject?.name} />;
     }
 
     // Default: If no active project and no global view, show HomeScreen
@@ -1969,15 +1988,32 @@ const App: React.FC = () => {
                 </span>
               )}
             </div>
-            {activeProject && (
+            {currentUser?.organisationId && projects.length > 0 && (
               <>
                 <span className="text-neutral-500">|</span>
-              <div className="flex items-center gap-1.5 text-neutral-300">
-                <span className="text-neutral-400">Project:</span>
-                <span className="font-semibold text-emerald-300 bg-neutral-800 px-2 py-0.5 rounded border border-neutral-700 truncate max-w-xs">{activeProject.name}</span>
-              </div>
-            </>
-          )}
+                <div className="flex items-center gap-1.5 text-neutral-300">
+                  <span className="text-neutral-400">Project:</span>
+                  <select
+                    aria-label="Active Project Switcher"
+                    value={activeProject?.id || ''}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      if (!nextId) {
+                        handleGoHome();
+                      } else {
+                        handleSelectProject(nextId, { stayInView: Boolean(currentMainView) });
+                      }
+                    }}
+                    className="bg-neutral-800 text-emerald-300 border border-neutral-700 rounded px-2 py-0.5 text-xs font-semibold focus:outline-none focus:border-primary-400 cursor-pointer max-w-[240px]"
+                  >
+                    <option value="">All Projects (Home)</option>
+                    {projects.map(p => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
         </div>
 
         <div className="flex items-center gap-3">

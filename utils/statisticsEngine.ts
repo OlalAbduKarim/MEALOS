@@ -116,8 +116,8 @@ export function computeDescriptiveStats(
 
 export function computePairedTTest(
   pairs: Array<{ before: number; after: number }>,
-  beforeLabel = 'Intake',
-  afterLabel = 'Exit'
+  beforeLabel = 'Series A',
+  afterLabel = 'Series B'
 ): PairedTTestResult | null {
   const valid = pairs.filter(
     (p) => Number.isFinite(p.before) && Number.isFinite(p.after)
@@ -164,8 +164,8 @@ export function computePairedTTest(
   const directionWord = meanDifference > 0 ? 'increased' : meanDifference < 0 ? 'decreased' : 'did not change';
 
   const interpretation = significantAt05
-    ? `Statistically significant change (p = ${pValue < 0.001 ? '< 0.001' : pValue.toFixed(4)}): average score ${directionWord} by ${Math.abs(meanDifference).toFixed(2)} points from ${beforeLabel} (${meanBefore.toFixed(2)}) to ${afterLabel} (${meanAfter.toFixed(2)}) across n=${nPairs} completers.`
-    : `No statistically significant change at alpha = 0.05 (p = ${pValue.toFixed(4)}): mean ${beforeLabel} (${meanBefore.toFixed(2)}) vs. ${afterLabel} (${meanAfter.toFixed(2)}) across n=${nPairs} paired records.`;
+    ? `Statistically significant difference (p = ${pValue < 0.001 ? '< 0.001' : pValue.toFixed(4)}): average value ${directionWord} by ${Math.abs(meanDifference).toFixed(2)} from ${beforeLabel} (${meanBefore.toFixed(2)}) to ${afterLabel} (${meanAfter.toFixed(2)}) across n=${nPairs} paired records.`
+    : `No statistically significant difference at alpha = 0.05 (p = ${pValue.toFixed(4)}): mean ${beforeLabel} (${meanBefore.toFixed(2)}) vs. ${afterLabel} (${meanAfter.toFixed(2)}) across n=${nPairs} paired records.`;
 
   return {
     nPairs,
@@ -178,6 +178,78 @@ export function computePairedTTest(
     pValue,
     significantAt05,
     cohensDz,
+    interpretation
+  };
+}
+
+export interface PearsonCorrelationResult {
+  nPairs: number;
+  r: number;
+  rSquared: number;
+  tStatistic: number;
+  df: number;
+  pValue: number;
+  significantAt05: boolean;
+  strengthLabel: 'very strong' | 'strong' | 'moderate' | 'weak' | 'negligible';
+  interpretation: string;
+}
+
+export function computePearsonCorrelation(
+  pairs: Array<{ x: number; y: number }>,
+  labelX = 'Column A',
+  labelY = 'Column B'
+): PearsonCorrelationResult | null {
+  const valid = pairs.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+  if (valid.length < 3) return null;
+
+  const xs = valid.map((p) => p.x);
+  const ys = valid.map((p) => p.y);
+  const sdX = ss.sampleStandardDeviation(xs);
+  const sdY = ss.sampleStandardDeviation(ys);
+  if (sdX === 0 || sdY === 0) return null;
+
+  const r = Math.max(-1, Math.min(1, ss.sampleCorrelation(xs, ys)));
+  const rSquared = r * r;
+  const nPairs = valid.length;
+  const df = nPairs - 2;
+
+  let tStatistic = 0;
+  let pValue = 1;
+  if (Math.abs(r) >= 0.9999999999) {
+    tStatistic = r > 0 ? Infinity : -Infinity;
+    pValue = 0;
+  } else {
+    tStatistic = (r * Math.sqrt(df)) / Math.sqrt(1 - rSquared);
+    pValue = Math.min(1, Math.max(0, 2 * jStat.studentt.cdf(-Math.abs(tStatistic), df)));
+  }
+
+  const absR = Math.abs(r);
+  const strengthLabel: PearsonCorrelationResult['strengthLabel'] =
+    absR >= 0.8
+      ? 'very strong'
+      : absR >= 0.6
+      ? 'strong'
+      : absR >= 0.4
+      ? 'moderate'
+      : absR >= 0.2
+      ? 'weak'
+      : 'negligible';
+
+  const direction = r >= 0 ? 'positive' : 'negative';
+  const significantAt05 = pValue < 0.05;
+  const interpretation = significantAt05
+    ? `Statistically significant ${strengthLabel} ${direction} linear relationship between ${labelX} and ${labelY} (r = ${r.toFixed(3)}, R² = ${(rSquared * 100).toFixed(1)}%, p = ${pValue < 0.001 ? '< 0.001' : pValue.toFixed(4)}, n=${nPairs}).`
+    : `No statistically significant linear correlation between ${labelX} and ${labelY} at alpha = 0.05 (r = ${r.toFixed(3)}, p = ${pValue.toFixed(4)}, n=${nPairs}).`;
+
+  return {
+    nPairs,
+    r,
+    rSquared,
+    tStatistic,
+    df,
+    pValue,
+    significantAt05,
+    strengthLabel,
     interpretation
   };
 }

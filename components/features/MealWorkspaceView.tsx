@@ -505,6 +505,15 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Button size="sm" variant="secondary" onClick={() => onNavigateView('data_period_tracking')}>
+                  Period Tracker
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => onNavigateView('datasets_workspace')}>
+                  Data Sheets
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => onNavigateView('analysis_stats')}>
+                  Statistical Analysis
+                </Button>
                 <Button size="sm" variant="secondary" onClick={() => onNavigateView('programme_flow_map')}>
                   Programme Flow Map
                 </Button>
@@ -1006,9 +1015,17 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
                   Live variance and achievement computed directly from persisted indicator thresholds and latest Supabase data points.
                 </p>
               </div>
-              <Button size="sm" variant="secondary" onClick={() => onNavigateView('indicator_tracking_table')}>
-                Open Full Tracking Table
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="primary" onClick={() => onNavigateView('data_period_tracking')}>
+                  Open Period Tracker
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => onNavigateView('datasets_workspace')}>
+                  Open Data Sheets
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => onNavigateView('indicator_tracking_table')}>
+                  Open Full Tracking Table
+                </Button>
+              </div>
             </div>
             {projectIndicators.length === 0 ? (
               renderEmptyState('No indicators to track baselines and targets', 'Add indicators first to capture baseline dates, values, and targets.')
@@ -1698,8 +1715,35 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
             </div>
           )}
 
-          {/* Quick Jump to Kobo Integration & Activity Tracker */}
+          {/* Quick Jump to Data Tracking, Datasets, Statistics, Kobo & Activity Tracker */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <button
+              onClick={() => onNavigateView('data_period_tracking')}
+              className="bg-white border border-neutral-200 hover:border-primary-300 rounded-md p-4 text-left transition cursor-pointer"
+            >
+              <div className="text-xs font-bold text-neutral-900">Data &amp; Period Tracking &rarr;</div>
+              <p className="text-[11px] text-neutral-500 mt-1">
+                Enter Q1/Q2 aggregate figures, compare period deltas, and log programme pivot notes.
+              </p>
+            </button>
+            <button
+              onClick={() => onNavigateView('datasets_workspace')}
+              className="bg-white border border-neutral-200 hover:border-primary-300 rounded-md p-4 text-left transition cursor-pointer"
+            >
+              <div className="text-xs font-bold text-neutral-900">Data Sheets &amp; CSV Upload &rarr;</div>
+              <p className="text-[11px] text-neutral-500 mt-1">
+                Spreadsheet data entry, formula columns, CSV/Excel import, and dynamic pivot breakdowns.
+              </p>
+            </button>
+            <button
+              onClick={() => onNavigateView('analysis_stats')}
+              className="bg-white border border-neutral-200 hover:border-primary-300 rounded-md p-4 text-left transition cursor-pointer"
+            >
+              <div className="text-xs font-bold text-neutral-900">Statistical Analysis Engine &rarr;</div>
+              <p className="text-[11px] text-neutral-500 mt-1">
+                Run descriptive stats, paired &amp; independent t-tests, and one-way ANOVA in-browser.
+              </p>
+            </button>
             <button
               onClick={() => onNavigateView('meal_activity_tracker')}
               className="bg-white border border-neutral-200 hover:border-primary-300 rounded-md p-4 text-left transition cursor-pointer"
@@ -1713,7 +1757,7 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
               onClick={() => onNavigateView('kobo_integration')}
               className="bg-white border border-neutral-200 hover:border-primary-300 rounded-md p-4 text-left transition cursor-pointer"
             >
-              <div className="text-xs font-bold text-neutral-900">KoboToolbox & KoboCollect Hub &rarr;</div>
+              <div className="text-xs font-bold text-neutral-900">KoboToolbox &amp; KoboCollect Hub &rarr;</div>
               <p className="text-[11px] text-neutral-500 mt-1">
                 Configure server credentials, manage Kobo assets, deploy XLSForms, and synchronise field submissions.
               </p>

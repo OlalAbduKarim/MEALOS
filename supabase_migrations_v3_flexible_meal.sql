@@ -94,16 +94,16 @@ ALTER TABLE public.indicators
   ADD COLUMN IF NOT EXISTS unit TEXT,
   ADD COLUMN IF NOT EXISTS direction TEXT;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'chk_indicators_calculation_mode'
-  ) THEN
-    ALTER TABLE public.indicators
-      ADD CONSTRAINT chk_indicators_calculation_mode
-      CHECK (calculation_mode IN ('manual_aggregate', 'dataset_pre_post', 'dataset_aggregate'));
-  END IF;
-END $$;
+UPDATE public.indicators
+SET calculation_mode = 'dataset_aggregate'
+WHERE calculation_mode = 'dataset_pre_post';
+
+ALTER TABLE public.indicators
+  DROP CONSTRAINT IF EXISTS chk_indicators_calculation_mode;
+
+ALTER TABLE public.indicators
+  ADD CONSTRAINT chk_indicators_calculation_mode
+  CHECK (calculation_mode IN ('manual_aggregate', 'dataset_aggregate'));
 
 UPDATE public.indicators
 SET
