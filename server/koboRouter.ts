@@ -383,7 +383,7 @@ export function createKoboRouter(): express.Router {
         body: JSON.stringify({
           name: String(name).trim(),
           asset_type: 'survey',
-          settings: { description: `Created from MEAL Insights OS for project ${projectId}` }
+          settings: { description: `Created from Mealos Analytica for project ${projectId}` }
         })
       });
 
@@ -841,7 +841,7 @@ export function createKoboRouter(): express.Router {
             Accept: 'application/json'
           },
           body: JSON.stringify({
-            name: 'MEAL Insights OS Webhook',
+            name: 'Mealos Analytica Webhook',
             endpoint: endpointUrl,
             active: true,
             subset_fields: []

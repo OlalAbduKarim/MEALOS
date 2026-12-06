@@ -467,7 +467,7 @@ class PdfDocumentHelper {
       this.doc.setFont('helvetica', 'normal');
       this.doc.setFontSize(7.5);
       this.doc.setTextColor(...SLATE_MUTED);
-      this.doc.text(`${this.orgName} • MEAL Insights OS`, this.marginX, footerY);
+      this.doc.text(`${this.orgName} • Mealos Analytica (Analytica Technologies)`, this.marginX, footerY);
       this.doc.text(`Page ${i} of ${totalPages}`, this.pageWidth - this.marginX, footerY, { align: 'right' });
     }
   }

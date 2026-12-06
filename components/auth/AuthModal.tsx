@@ -99,8 +99,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
   };
 
   const modalTitle = 
-    mode === 'sign_in' ? 'Sign In to MEAL Insights OS' :
-    mode === 'sign_up' ? 'Create Institutional Account' :
+    mode === 'sign_in' ? 'Sign In to Mealos Analytica' :
+    mode === 'sign_up' ? 'Create Mealos Analytica Account' :
     'Reset Account Password';
 
   return (

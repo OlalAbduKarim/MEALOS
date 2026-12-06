@@ -62,9 +62,12 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
     <div className="p-4 sm:p-8 space-y-12">
       {/* Welcome/Intro Section */}
       <section className="text-center bg-white p-8 rounded-xl shadow-lg">
-        <h1 className="text-4xl font-bold text-primary mb-4">M&E Software Platform</h1>
+        <h1 className="text-4xl font-bold text-primary mb-2">Mealos Analytica</h1>
+        <p className="text-xs font-semibold uppercase tracking-wider text-neutral-500 mb-4">
+          Produced by Analytica Technologies
+        </p>
         <p className="text-lg text-neutral-600 max-w-2xl mx-auto">
-          Streamline your Monitoring & Evaluation processes. Define frameworks, track indicators, collect data, and generate insightful reports all in one place.
+          Streamline your Monitoring &amp; Evaluation processes. Define frameworks, track indicators, analyze data sheets, and generate insightful reports all in one place.
         </p>
       </section>
 

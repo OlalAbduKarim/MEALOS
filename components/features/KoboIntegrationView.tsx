@@ -208,7 +208,7 @@ export const KoboIntegrationView: React.FC<KoboIntegrationViewProps> = ({
       if (!res.success) {
         setError(res.error || 'Failed to link Kobo project.');
       } else {
-        setNotice(`Associated Kobo project (${uid}) with MEAL Insights OS project.`);
+        setNotice(`Associated Kobo project (${uid}) with Mealos Analytica project.`);
         await loadKoboData();
       }
     } finally {
@@ -594,7 +594,7 @@ export const KoboIntegrationView: React.FC<KoboIntegrationViewProps> = ({
                 Linked Kobo Projects ({projectLinks.length})
               </h3>
               {projectLinks.length === 0 ? (
-                <p className="text-xs text-neutral-500 py-4">No Kobo projects linked to MEAL Insights OS yet.</p>
+                <p className="text-xs text-neutral-500 py-4">No Kobo projects linked to Mealos Analytica yet.</p>
               ) : (
                 <div className="space-y-2 text-xs">
                   {projectLinks.map(link => {
@@ -686,7 +686,7 @@ export const KoboIntegrationView: React.FC<KoboIntegrationViewProps> = ({
             <Card className="p-5 space-y-3 text-xs">
               <h2 className="text-sm font-bold text-neutral-900">KoboCollect Android Setup Guide</h2>
               <p className="text-neutral-600 leading-relaxed">
-                MEAL Insights OS provides verified server URLs and deployed form metadata so enumerators can configure the KoboCollect Android application. External device control is not performed directly by this platform.
+                Mealos Analytica provides verified server URLs and deployed form metadata so enumerators can configure the KoboCollect Android application. External device control is not performed directly by this platform.
               </p>
               <div className="p-3 bg-neutral-50 border border-neutral-200 rounded space-y-1.5">
                 <div className="font-semibold text-neutral-800">OpenRosa Server URL for KoboCollect:</div>
@@ -705,7 +705,7 @@ export const KoboIntegrationView: React.FC<KoboIntegrationViewProps> = ({
                 <li>Select Type: <strong>KoboToolbox</strong> and enter the OpenRosa Server URL above.</li>
                 <li>Enter your authorised enumerator username or scan the project QR code.</li>
                 <li>Tap <strong>Get Blank Form</strong> to download deployed questionnaires for offline collection.</li>
-                <li>Tap <strong>Send Finalized Form</strong> once connectivity returns; pull submissions into MEAL Insights OS under Tab F.</li>
+                <li>Tap <strong>Send Finalized Form</strong> once connectivity returns; pull submissions into Mealos Analytica under Tab F.</li>
               </ol>
             </Card>
           </div>

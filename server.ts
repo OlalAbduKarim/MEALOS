@@ -17,7 +17,7 @@ async function startServer() {
   app.use('/api/kobo', createKoboRouter());
 
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'meal-insights-os' });
+    res.json({ status: 'ok', service: 'mealos-analytica', producer: 'Analytica Technologies' });
   });
 
   if (!isProd) {
@@ -35,12 +35,12 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[MEAL Insights OS] Server listening on http://0.0.0.0:${PORT}`);
+    console.log(`[Mealos Analytica] Server listening on http://0.0.0.0:${PORT}`);
     startKoboAutoSyncScheduler();
   });
 }
 
 startServer().catch(err => {
-  console.error('[MEAL Insights OS] Server failed to start:', err);
+  console.error('[Mealos Analytica] Server failed to start:', err);
   process.exit(1);
 });

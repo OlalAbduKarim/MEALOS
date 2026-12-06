@@ -1964,8 +1964,9 @@ const App: React.FC = () => {
         {/* Institutional Multi-Org & Authentication Header */}
         <div className="bg-neutral-900 text-white px-4 py-2 border-b border-neutral-700 text-xs flex flex-wrap justify-between items-center gap-2 print:hidden">
           <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 font-bold tracking-wider text-sm text-primary-300">
-              MEAL INSIGHTS OS
+            <div className="flex items-center gap-2">
+              <span className="font-bold tracking-wider text-sm text-primary-300">MEALOS ANALYTICA</span>
+              <span className="text-[11px] text-neutral-400 hidden sm:inline">by Analytica Technologies</span>
             </div>
             <span className="text-neutral-500">|</span>
             <div className="flex items-center gap-1.5">
@@ -2083,7 +2084,9 @@ const App: React.FC = () => {
         )}
         {renderMainContent()}
         <footer className="text-center mt-auto py-4 border-t border-neutral-300 bg-neutral-100 print:hidden">
-          <p className="text-sm text-neutral-500">&copy; {new Date().getFullYear()} Comprehensive M&E Platform. All rights reserved.</p>
+          <p className="text-sm text-neutral-500">
+            &copy; {new Date().getFullYear()} Mealos Analytica. Produced by Analytica Technologies. All rights reserved.
+          </p>
         </footer>
       </div>
 
