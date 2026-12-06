@@ -18,11 +18,15 @@ import {
 import { mealApiClient } from '../../services/apiClient';
 import { accessControl } from '../../services/authService';
 import {
+  AnomalySuggestedFix,
+  MissingCellFinding,
+  buildAnomalyGuidance,
   computeDatasetAnomalies,
   computeDynamicPivot,
   computeGenericIndicatorValue,
   computeSheetColumnSummaries,
   exportRowsToSpreadsheet,
+  findMissingCellsInPopulatedRows,
   parseClipboardGridText,
   parseCsvDatasetText,
   parseExcelBufferToDataset,
@@ -46,14 +50,6 @@ const COLUMN_TYPE_LABELS: Record<DatasetColumnType, string> = {
   categorical: 'Category / Tag',
   boolean: 'Boolean (True/False)',
   formula: 'Formula (fx)'
-};
-
-const ANOMALY_TYPE_LABELS: Record<DatasetAnomaly['anomalyType'], string> = {
-  outlier_mild: 'Mild Outlier (1.5×IQR)',
-  outlier_extreme: 'Extreme Outlier (3×IQR)',
-  type_mismatch: 'Type Mismatch',
-  missing_spike: 'Missingness Spike (>25%)',
-  duplicate_row: 'Duplicate Row'
 };
 
 const AGGREGATION_LABELS: Record<DatasetAggregationType, string> = {
@@ -144,11 +140,14 @@ const DatasetsWorkspaceView: React.FC<DatasetsWorkspaceViewProps> = ({
   const [anomalies, setAnomalies] = useState<DatasetAnomaly[]>([]);
   const [analyzingAnomalies, setAnalyzingAnomalies] = useState(false);
   const [showFlaggedOnly, setShowFlaggedOnly] = useState(false);
+  const [showMissingHighlights, setShowMissingHighlights] = useState(false);
   const [ignoringAnomalyId, setIgnoringAnomalyId] = useState<string | null>(null);
+  const [applyingFixId, setApplyingFixId] = useState<string | null>(null);
   const [activeAnomalyPopover, setActiveAnomalyPopover] = useState<{
     rowId: string | null;
     colKey: string;
   } | null>(null);
+  const [activeMissingCellKey, setActiveMissingCellKey] = useState<string | null>(null);
   const [showStatsPanel, setShowStatsPanel] = useState(true);
   const [highlightedColKey, setHighlightedColKey] = useState<string | null>(null);
 
@@ -222,7 +221,9 @@ const DatasetsWorkspaceView: React.FC<DatasetsWorkspaceViewProps> = ({
   useEffect(() => {
     selectedDatasetIdRef.current = selectedDatasetId;
     setActiveAnomalyPopover(null);
+    setActiveMissingCellKey(null);
     setShowFlaggedOnly(false);
+    setShowMissingHighlights(false);
     setHighlightedColKey(null);
     if (debounceAnalyzeTimerRef.current) {
       clearTimeout(debounceAnalyzeTimerRef.current);
@@ -442,6 +443,24 @@ const DatasetsWorkspaceView: React.FC<DatasetsWorkspaceViewProps> = ({
     }
     return [];
   }, [activeAnomalyPopover, cellAnomalyMap, rowLevelAnomalyMap, columnLevelAnomalyMap]);
+
+  const missingCellFindings = useMemo(() => {
+    if (!selectedDataset) return [];
+    return findMissingCellsInPopulatedRows(selectedDataset.id, rows, selectedDataset.columnsSchema);
+  }, [selectedDataset, rows]);
+
+  const missingCellMap = useMemo(() => {
+    const map = new Map<string, MissingCellFinding>();
+    for (const f of missingCellFindings) {
+      map.set(`${f.rowId}__${f.columnKey}`, f);
+    }
+    return map;
+  }, [missingCellFindings]);
+
+  const activeMissingFinding = useMemo(
+    () => (activeMissingCellKey ? missingCellMap.get(activeMissingCellKey) || null : null),
+    [activeMissingCellKey, missingCellMap]
+  );
 
   // Resolved rows with computed Formula columns
   const resolvedRows = useMemo(() => {
@@ -949,6 +968,111 @@ const DatasetsWorkspaceView: React.FC<DatasetsWorkspaceViewProps> = ({
     setNoticeMsg('Anomaly marked as valid and will remain ignored across future checks.');
   };
 
+  const handleApplyAnomalyFix = async (anomaly: DatasetAnomaly, fix: AnomalySuggestedFix) => {
+    if (!selectedDataset || !canWrite || applyingFixId) return;
+    setApplyingFixId(anomaly.id);
+    setErrorMsg(null);
+
+    try {
+      if (fix.kind === 'delete_row' && anomaly.rowId) {
+        await handleDeleteRow(anomaly.rowId);
+        setNoticeMsg('Duplicate row deleted.');
+        setApplyingFixId(null);
+        return;
+      }
+
+      if ((fix.kind === 'replace_value' || fix.kind === 'clear_blank') && anomaly.rowId && anomaly.columnKey) {
+        const targetRow = rows.find((r) => r.id === anomaly.rowId);
+        if (targetRow) {
+          const updatedRowData = { ...targetRow.rowData, [anomaly.columnKey]: fix.value ?? '' };
+          const res = await mealApiClient.saveDatasetRow({
+            id: targetRow.id,
+            datasetId: targetRow.datasetId,
+            reportingPeriodId: targetRow.reportingPeriodId,
+            rowData: updatedRowData
+          });
+          if (!res.success) {
+            setErrorMsg(res.error || 'Failed to apply recommended cell fix.');
+            setApplyingFixId(null);
+            return;
+          }
+          const nextRows = rows.map((r) =>
+            r.id === targetRow.id ? { ...r, rowData: updatedRowData } : r
+          );
+          setRows(nextRows);
+          setActiveAnomalyPopover(null);
+          setNoticeMsg(
+            fix.kind === 'clear_blank'
+              ? `Cleared invalid value in "${anomaly.columnKey}".`
+              : `Updated "${anomaly.columnKey}" to ${fix.value}.`
+          );
+          await handleRunHealthCheck(selectedDataset.id, nextRows, selectedDataset.columnsSchema, true);
+        }
+      } else if (fix.kind === 'fill_column_blanks' && anomaly.columnKey && fix.value !== undefined) {
+        const blankRows = rows.filter(
+          (r) => String(r.rowData?.[anomaly.columnKey] ?? '').trim() === ''
+        );
+        const updatedMap = new Map<string, Record<string, any>>();
+        for (const r of blankRows) {
+          const nextData = { ...r.rowData, [anomaly.columnKey]: fix.value };
+          const res = await mealApiClient.saveDatasetRow({
+            id: r.id,
+            datasetId: r.datasetId,
+            reportingPeriodId: r.reportingPeriodId,
+            rowData: nextData
+          });
+          if (!res.success) {
+            setErrorMsg(res.error || 'Failed while filling missing column cells.');
+            setApplyingFixId(null);
+            return;
+          }
+          updatedMap.set(r.id, nextData);
+        }
+        const nextRows = rows.map((r) =>
+          updatedMap.has(r.id) ? { ...r, rowData: updatedMap.get(r.id)! } : r
+        );
+        setRows(nextRows);
+        setActiveAnomalyPopover(null);
+        setNoticeMsg(
+          `Filled ${blankRows.length} blank cell(s) in "${anomaly.columnKey}" with "${fix.value}".`
+        );
+        await handleRunHealthCheck(selectedDataset.id, nextRows, selectedDataset.columnsSchema, true);
+      }
+    } finally {
+      setApplyingFixId(null);
+    }
+  };
+
+  const handleApplyMissingCellFix = async (finding: MissingCellFinding) => {
+    if (!selectedDataset || !canWrite || !finding.suggestedFix || applyingFixId) return;
+    const targetRow = rows.find((r) => r.id === finding.rowId);
+    if (!targetRow) return;
+    setApplyingFixId(finding.id);
+    setErrorMsg(null);
+    const updatedRowData = {
+      ...targetRow.rowData,
+      [finding.columnKey]: finding.suggestedFix.value ?? ''
+    };
+    const res = await mealApiClient.saveDatasetRow({
+      id: targetRow.id,
+      datasetId: targetRow.datasetId,
+      reportingPeriodId: targetRow.reportingPeriodId,
+      rowData: updatedRowData
+    });
+    setApplyingFixId(null);
+    if (!res.success) {
+      setErrorMsg(res.error || 'Failed to fill missing cell.');
+      return;
+    }
+    const nextRows = rows.map((r) =>
+      r.id === targetRow.id ? { ...r, rowData: updatedRowData } : r
+    );
+    setRows(nextRows);
+    setActiveMissingCellKey(null);
+    setNoticeMsg(`Filled Row ${finding.rowIndex + 1}, "${finding.columnLabel}" with "${finding.suggestedFix.value}".`);
+    scheduleDebouncedHealthCheck(selectedDataset.id, nextRows, selectedDataset.columnsSchema);
+  };
+
   const handleSelectColumnFromPanel = (colKey: string) => {
     setHighlightedColKey(colKey);
     const th = thRefs.current[colKey];
@@ -1138,6 +1262,14 @@ const DatasetsWorkspaceView: React.FC<DatasetsWorkspaceViewProps> = ({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {onNavigateView && (
             <>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => onNavigateView('data_cleaning_tools')}
+                className="whitespace-nowrap shrink-0"
+              >
+                Data Cleaning
+              </Button>
               <Button
                 size="sm"
                 variant="secondary"
@@ -1411,6 +1543,19 @@ const DatasetsWorkspaceView: React.FC<DatasetsWorkspaceViewProps> = ({
                     >
                       Show Flagged Rows Only ({flaggedRowIds.size})
                     </button>
+                    {missingCellFindings.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowMissingHighlights((v) => !v)}
+                        className={`px-2.5 py-1.5 text-xs font-medium rounded border cursor-pointer whitespace-nowrap shrink-0 tabular-nums transition-colors ${
+                          showMissingHighlights
+                            ? 'bg-sky-50 border-sky-400 text-sky-900'
+                            : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        Highlight Missing ({missingCellFindings.length})
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setShowStatsPanel((v) => !v)}
@@ -1454,16 +1599,16 @@ const DatasetsWorkspaceView: React.FC<DatasetsWorkspaceViewProps> = ({
                   </div>
                 </div>
 
-                {/* Interactive Anomaly Popover / Inspector */}
+                {/* Interactive Anomaly Popover / Inspector with Diagnosis & Recommended Actions */}
                 {activeAnomalyPopover && activePopoverAnomalies.length > 0 && (
                   <div
                     role="dialog"
                     aria-label="Cell anomaly details"
-                    className="px-4 py-3 border-b border-amber-200 bg-amber-50/70 space-y-2"
+                    className="px-4 py-3 border-b border-amber-200 bg-amber-50/70 space-y-2.5"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="text-xs font-semibold text-slate-900">
-                        Data Quality Alert
+                        Anomaly Diagnosis &amp; Recommended Cleaning Actions
                         {activeAnomalyPopover.colKey ? ` — Column: ${activeAnomalyPopover.colKey}` : ''}
                       </div>
                       <button
@@ -1475,67 +1620,158 @@ const DatasetsWorkspaceView: React.FC<DatasetsWorkspaceViewProps> = ({
                       </button>
                     </div>
                     <div className="space-y-2">
-                      {activePopoverAnomalies.map((anom) => (
-                        <div
-                          key={anom.id}
-                          className={`p-2.5 rounded border bg-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 ${
-                            anom.severity === 'critical'
-                              ? 'border-rose-300'
-                              : anom.severity === 'warning'
-                              ? 'border-amber-300'
-                              : 'border-sky-300'
-                          }`}
-                        >
-                          <div className="space-y-0.5 min-w-0">
-                            <div className="flex items-center gap-2 text-[11px]">
-                              <span
-                                className={`font-semibold uppercase tracking-wide ${
-                                  anom.severity === 'critical'
-                                    ? 'text-rose-700'
-                                    : anom.severity === 'warning'
-                                    ? 'text-amber-700'
-                                    : 'text-sky-700'
-                                }`}
-                              >
-                                {anom.severity}
-                              </span>
-                              <span aria-hidden="true" className="text-slate-300">·</span>
-                              <span className="font-medium text-slate-700">
-                                {ANOMALY_TYPE_LABELS[anom.anomalyType]}
-                              </span>
+                      {activePopoverAnomalies.map((anom) => {
+                        const guidance = buildAnomalyGuidance(
+                          anom,
+                          rows,
+                          selectedDataset.columnsSchema
+                        );
+                        return (
+                          <div
+                            key={anom.id}
+                            className={`p-3 rounded border bg-white space-y-2 ${
+                              anom.severity === 'critical'
+                                ? 'border-rose-300'
+                                : anom.severity === 'warning'
+                                ? 'border-amber-300'
+                                : 'border-sky-300'
+                            }`}
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                              <div className="space-y-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                  <span
+                                    className={`font-semibold uppercase tracking-wide ${
+                                      anom.severity === 'critical'
+                                        ? 'text-rose-700'
+                                        : anom.severity === 'warning'
+                                        ? 'text-amber-700'
+                                        : 'text-sky-700'
+                                    }`}
+                                  >
+                                    {anom.severity}
+                                  </span>
+                                  <span aria-hidden="true" className="text-slate-300">·</span>
+                                  <span className="font-semibold text-slate-900">
+                                    {guidance.categoryLabel}
+                                  </span>
+                                </div>
+                                <p className="text-xs font-medium text-slate-900">{guidance.whatDetected}</p>
+                                <div className="pt-1">
+                                  <div className="text-[11px] font-semibold text-slate-600">
+                                    Recommended Actions:
+                                  </div>
+                                  <ul className="list-disc pl-4 text-[11px] text-slate-700 space-y-0.5 mt-0.5">
+                                    {guidance.recommendations.map((rec, idx) => (
+                                      <li key={idx}>{rec}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap sm:flex-col items-stretch sm:items-end gap-1.5 shrink-0">
+                                {anom.rowId && anom.columnKey && canWrite && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const input = cellRefs.current[`${anom.rowId}__${anom.columnKey}`];
+                                      setActiveAnomalyPopover(null);
+                                      if (input) {
+                                        input.focus();
+                                        input.select?.();
+                                      }
+                                    }}
+                                    className="px-2.5 py-1 text-[11px] font-medium border border-slate-300 rounded bg-white text-slate-800 hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+                                  >
+                                    Edit Cell
+                                  </button>
+                                )}
+                                {guidance.suggestedFix && canWrite && (
+                                  <button
+                                    type="button"
+                                    disabled={applyingFixId === anom.id}
+                                    onClick={() => handleApplyAnomalyFix(anom, guidance.suggestedFix!)}
+                                    className="px-2.5 py-1 text-[11px] font-medium border border-emerald-700 rounded bg-emerald-700 text-white hover:bg-emerald-800 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                                  >
+                                    {applyingFixId === anom.id
+                                      ? 'Applying...'
+                                      : guidance.suggestedFix.label}
+                                  </button>
+                                )}
+                                {canWrite && (
+                                  <button
+                                    type="button"
+                                    disabled={ignoringAnomalyId === anom.id}
+                                    onClick={() => handleIgnoreAnomaly(anom)}
+                                    className="px-2.5 py-1 text-[11px] font-medium border border-slate-300 rounded bg-slate-900 text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                                  >
+                                    {ignoringAnomalyId === anom.id ? 'Ignoring...' : 'Ignore (Data is valid)'}
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                            <p className="text-xs text-slate-800">{anom.message}</p>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            {anom.rowId && anom.columnKey && canWrite && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const input = cellRefs.current[`${anom.rowId}__${anom.columnKey}`];
-                                  setActiveAnomalyPopover(null);
-                                  if (input) {
-                                    input.focus();
-                                    input.select?.();
-                                  }
-                                }}
-                                className="px-2.5 py-1 text-[11px] font-medium border border-slate-300 rounded bg-white text-slate-800 hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
-                              >
-                                Edit Cell
-                              </button>
-                            )}
-                            {canWrite && (
-                              <button
-                                type="button"
-                                disabled={ignoringAnomalyId === anom.id}
-                                onClick={() => handleIgnoreAnomaly(anom)}
-                                className="px-2.5 py-1 text-[11px] font-medium border border-slate-300 rounded bg-slate-900 text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
-                              >
-                                {ignoringAnomalyId === anom.id ? 'Ignoring...' : 'Ignore (Data is valid)'}
-                              </button>
-                            )}
-                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Missing Value Inspector Popover */}
+                {activeMissingFinding && (
+                  <div
+                    role="dialog"
+                    aria-label="Missing value recommendation"
+                    className="px-4 py-3 border-b border-sky-200 bg-sky-50/70 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-semibold text-slate-900">
+                        Missing Value Detected — Row {activeMissingFinding.rowIndex + 1}, Column: {activeMissingFinding.columnLabel}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveMissingCellKey(null)}
+                        className="text-[11px] font-medium text-slate-600 hover:text-slate-900 underline cursor-pointer whitespace-nowrap"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <div className="p-3 rounded border border-sky-300 bg-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <div className="space-y-1 min-w-0">
+                        <p className="text-xs font-medium text-slate-900">{activeMissingFinding.message}</p>
+                        <ul className="list-disc pl-4 text-[11px] text-slate-700 space-y-0.5">
+                          {activeMissingFinding.recommendations.map((rec, idx) => (
+                            <li key={idx}>{rec}</li>
+                          ))}
+                        </ul>
+                      </div>
+                      {canWrite && (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const input = cellRefs.current[`${activeMissingFinding.rowId}__${activeMissingFinding.columnKey}`];
+                              setActiveMissingCellKey(null);
+                              input?.focus();
+                            }}
+                            className="px-2.5 py-1 text-[11px] font-medium border border-slate-300 rounded bg-white text-slate-800 hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            Enter Value
+                          </button>
+                          {activeMissingFinding.suggestedFix && (
+                            <button
+                              type="button"
+                              disabled={applyingFixId === activeMissingFinding.id}
+                              onClick={() => handleApplyMissingCellFix(activeMissingFinding)}
+                              className="px-2.5 py-1 text-[11px] font-medium border border-emerald-700 rounded bg-emerald-700 text-white hover:bg-emerald-800 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                            >
+                              {applyingFixId === activeMissingFinding.id
+                                ? 'Filling...'
+                                : activeMissingFinding.suggestedFix.label}
+                            </button>
+                          )}
                         </div>
-                      ))}
+                      )}
                     </div>
                   </div>
                 )}
@@ -1684,7 +1920,9 @@ const DatasetsWorkspaceView: React.FC<DatasetsWorkspaceViewProps> = ({
                                   const isActive =
                                     activeCell?.rowId === row.id && activeCell?.colKey === col.key;
                                   const isNum = col.type === 'number' || (isFormula && typeof val === 'number');
-                                  const cellAnoms = cellAnomalyMap.get(`${row.id}__${col.key}`) || [];
+                                  const cellKey = `${row.id}__${col.key}`;
+                                  const cellAnoms = cellAnomalyMap.get(cellKey) || [];
+                                  const missingFinding = showMissingHighlights ? missingCellMap.get(cellKey) : undefined;
                                   const hasCritical = cellAnoms.some((a) => a.severity === 'critical');
                                   const hasWarning = cellAnoms.some((a) => a.severity === 'warning');
                                   const hasAnomaly = cellAnoms.length > 0;
@@ -1696,6 +1934,8 @@ const DatasetsWorkspaceView: React.FC<DatasetsWorkspaceViewProps> = ({
                                     ? 'bg-amber-50/50 ring-1 ring-inset ring-amber-400'
                                     : hasAnomaly
                                     ? 'bg-sky-50/40 ring-1 ring-inset ring-sky-400'
+                                    : missingFinding
+                                    ? 'bg-sky-50/35 ring-1 ring-inset ring-sky-300'
                                     : isColHighlighted
                                     ? 'bg-sky-50/20'
                                     : '';
@@ -1729,13 +1969,19 @@ const DatasetsWorkspaceView: React.FC<DatasetsWorkspaceViewProps> = ({
                                       ) : (
                                         <input
                                           ref={(el) => {
-                                            cellRefs.current[`${row.id}__${col.key}`] = el;
+                                            cellRefs.current[cellKey] = el;
                                           }}
                                           type={col.type === 'date' ? 'date' : 'text'}
                                           disabled={!canWrite}
                                           defaultValue={String(val)}
                                           key={`${row.id}_${col.key}_${val}`}
-                                          title={hasAnomaly ? cellAnoms[0].message : undefined}
+                                          title={
+                                            hasAnomaly
+                                              ? cellAnoms[0].message
+                                              : missingFinding
+                                              ? missingFinding.message
+                                              : undefined
+                                          }
                                           onFocus={() => setActiveCell({ rowId: row.id, colKey: col.key })}
                                           onBlur={(e) => {
                                             setActiveCell((curr) =>
@@ -1759,11 +2005,25 @@ const DatasetsWorkspaceView: React.FC<DatasetsWorkspaceViewProps> = ({
                                           title={cellAnoms.map((a) => a.message).join(' | ')}
                                           onClick={(e) => {
                                             e.stopPropagation();
+                                            setActiveMissingCellKey(null);
                                             setActiveAnomalyPopover({ rowId: row.id, colKey: col.key });
                                           }}
                                           className={`absolute top-0 right-0 w-0 h-0 border-t-[9px] border-l-[9px] border-l-transparent cursor-pointer ${
                                             hasCritical ? 'border-t-rose-600' : 'border-t-amber-500'
                                           }`}
+                                        />
+                                      )}
+                                      {!hasAnomaly && missingFinding && (
+                                        <button
+                                          type="button"
+                                          aria-label={`Inspect missing cell in ${col.label}`}
+                                          title={missingFinding.message}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setActiveAnomalyPopover(null);
+                                            setActiveMissingCellKey(cellKey);
+                                          }}
+                                          className="absolute top-0 right-0 w-0 h-0 border-t-[9px] border-l-[9px] border-l-transparent border-t-sky-500 cursor-pointer"
                                         />
                                       )}
                                     </td>

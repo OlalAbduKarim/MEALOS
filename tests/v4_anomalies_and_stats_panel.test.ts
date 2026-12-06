@@ -2,13 +2,16 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  buildAnomalyGuidance,
   checkIndicatorEntryPeriodDeviation,
   classifyColumnType,
   computeDatasetAnomalies,
   computeDatasetSidePanelStats,
+  findMissingCellsInPopulatedRows,
   isValidCalendarDate,
   parseBooleanValue
 } from '../utils/datasetAnalytics';
+import { computePearsonCorrelation } from '../utils/statisticsEngine';
 import {
   DatasetAnomaly,
   DatasetColumnSchema,
@@ -331,5 +334,96 @@ describe('V4 Dataset Anomaly Detection, Type-Aware Stats Side Panel & Period Che
     expect(edgeFn).toContain('outlier_extreme');
     expect(edgeFn).toContain('missing_spike');
     expect(edgeFn).toContain('duplicate_row');
+  });
+
+  it('builds plain-English anomaly guidance and one-click recommended fixes for all anomaly types', () => {
+    const schema: DatasetColumnSchema[] = [
+      { key: 'Group', label: 'Group', type: 'categorical' },
+      { key: 'Yield_Kg', label: 'Yield_Kg', type: 'number' },
+      { key: 'Notes', label: 'Notes', type: 'text' }
+    ];
+    const rows: DatasetRow[] = [
+      { id: 'r1', datasetId: 'ds1', rowData: { Group: 'North', Yield_Kg: '10', Notes: '' } },
+      { id: 'r2', datasetId: 'ds1', rowData: { Group: 'North', Yield_Kg: '12', Notes: '' } },
+      { id: 'r3', datasetId: 'ds1', rowData: { Group: 'South', Yield_Kg: '14', Notes: '' } },
+      { id: 'r4', datasetId: 'ds1', rowData: { Group: 'East', Yield_Kg: '100', Notes: 'spike' } },
+      { id: 'r5', datasetId: 'ds1', rowData: { Group: 'West', Yield_Kg: 'bad', Notes: '' } },
+      { id: 'r6', datasetId: 'ds1', rowData: { Group: 'North', Yield_Kg: '10', Notes: '' } }
+    ];
+
+    const extremeGuide = buildAnomalyGuidance(
+      { rowId: 'r4', columnKey: 'Yield_Kg', anomalyType: 'outlier_extreme', severity: 'critical', message: '' },
+      rows,
+      schema
+    );
+    expect(extremeGuide.categoryLabel).toContain('Extreme Statistical Outlier');
+    expect(extremeGuide.recommendations.length).toBeGreaterThanOrEqual(2);
+    expect(extremeGuide.suggestedFix?.kind).toBe('replace_value');
+    expect(extremeGuide.suggestedFix?.value).toBe('12');
+
+    const mismatchGuide = buildAnomalyGuidance(
+      { rowId: 'r5', columnKey: 'Yield_Kg', anomalyType: 'type_mismatch', severity: 'critical', message: '' },
+      rows,
+      schema
+    );
+    expect(mismatchGuide.categoryLabel).toContain('Invalid Data Type');
+    expect(mismatchGuide.suggestedFix?.kind).toBe('clear_blank');
+
+    const dupGuide = buildAnomalyGuidance(
+      { rowId: 'r6', columnKey: '', anomalyType: 'duplicate_row', severity: 'warning', message: 'Dup' },
+      rows,
+      schema
+    );
+    expect(dupGuide.categoryLabel).toContain('Duplicate');
+    expect(dupGuide.suggestedFix?.kind).toBe('delete_row');
+
+    const missingSpikeGuide = buildAnomalyGuidance(
+      { rowId: null, columnKey: 'Yield_Kg', anomalyType: 'missing_spike', severity: 'info', message: '' },
+      rows,
+      schema
+    );
+    expect(missingSpikeGuide.categoryLabel).toContain('Missing Data Spike');
+    expect(missingSpikeGuide.suggestedFix?.kind).toBe('fill_column_blanks');
+  });
+
+  it('detects missing cells in populated rows while ignoring completely empty rows', () => {
+    const schema: DatasetColumnSchema[] = [
+      { key: 'District', label: 'District', type: 'categorical' },
+      { key: 'Attendance', label: 'Attendance', type: 'number' },
+      { key: 'Rate_Pct', label: 'Rate_Pct', type: 'formula', formulaExpression: '{Attendance} * 2' }
+    ];
+    const rows: DatasetRow[] = [
+      { id: 'r1', datasetId: 'ds1', rowData: { District: 'North', Attendance: '20' } },
+      { id: 'r2', datasetId: 'ds1', rowData: { District: 'North', Attendance: '30' } },
+      { id: 'r3', datasetId: 'ds1', rowData: { District: 'South', Attendance: '' } },
+      { id: 'r4', datasetId: 'ds1', rowData: { District: '', Attendance: '40' } },
+      { id: 'r5', datasetId: 'ds1', rowData: { District: '', Attendance: '' } } // totally blank row -> ignored
+    ];
+
+    const findings = findMissingCellsInPopulatedRows('ds1', rows, schema);
+    expect(findings).toHaveLength(2);
+
+    const numFinding = findings.find((f) => f.rowId === 'r3' && f.columnKey === 'Attendance');
+    expect(numFinding?.suggestedFix?.value).toBe('30'); // median of [20, 30, 40]
+
+    const catFinding = findings.find((f) => f.rowId === 'r4' && f.columnKey === 'District');
+    expect(catFinding?.suggestedFix?.value).toBe('North'); // mode of ['North', 'North', 'South']
+  });
+
+  it('computes least-squares regression slope and intercept for Pearson correlation scatter plots', () => {
+    const corr = computePearsonCorrelation(
+      [
+        { x: 1, y: 5 },
+        { x: 2, y: 7 },
+        { x: 3, y: 9 },
+        { x: 4, y: 11 }
+      ],
+      'Input_X',
+      'Output_Y'
+    );
+    expect(corr).not.toBeNull();
+    expect(corr?.r).toBeCloseTo(1, 5);
+    expect(corr?.slope).toBeCloseTo(2, 5);
+    expect(corr?.intercept).toBeCloseTo(3, 5);
   });
 });

@@ -1679,7 +1679,15 @@ const App: React.FC = () => {
             case 'export_data':
                 return <ExportDataView activeProject={activeProject!} projectIndicators={projectIndicators} allDataPoints={dataPoints} />;
             case 'data_cleaning_tools':
-                return <DataCleaningToolsView activeProject={activeProject} projectIndicators={projectIndicators} allDataPoints={dataPoints} onUpdateDataPoint={handleUpdateDataPointRaw} />;
+                return (
+                  <DataCleaningToolsView
+                    activeProject={activeProject}
+                    projectIndicators={projectIndicators}
+                    allDataPoints={dataPoints}
+                    onUpdateDataPoint={handleUpdateDataPointRaw}
+                    onNavigateView={(view) => navigateToView(view)}
+                  />
+                );
             
             // Analytics, Dashboards & Visuals
             case 'indicator_tracking_table':

@@ -186,6 +186,8 @@ export interface PearsonCorrelationResult {
   nPairs: number;
   r: number;
   rSquared: number;
+  slope: number;
+  intercept: number;
   tStatistic: number;
   df: number;
   pValue: number;
@@ -210,6 +212,10 @@ export function computePearsonCorrelation(
 
   const r = Math.max(-1, Math.min(1, ss.sampleCorrelation(xs, ys)));
   const rSquared = r * r;
+  const meanX = ss.mean(xs);
+  const meanY = ss.mean(ys);
+  const slope = sdX > 0 ? r * (sdY / sdX) : 0;
+  const intercept = meanY - slope * meanX;
   const nPairs = valid.length;
   const df = nPairs - 2;
 
@@ -245,6 +251,8 @@ export function computePearsonCorrelation(
     nPairs,
     r,
     rSquared,
+    slope,
+    intercept,
     tStatistic,
     df,
     pValue,
