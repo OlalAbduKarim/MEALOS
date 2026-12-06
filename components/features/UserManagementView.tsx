@@ -71,8 +71,11 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ currentR
     setLoadError(null);
     try {
       const currentUser = accessControl.getCurrentUser();
-      const orgFilter = currentRole === 'platform_admin' ? undefined : currentUser.organisationId || undefined;
-      const res = await mealApiClient.getUserProfiles(orgFilter);
+      if (!currentUser.organisationId) {
+        setUsers([]);
+        return;
+      }
+      const res = await mealApiClient.getUserProfiles(currentUser.organisationId);
       if (!res.success) {
         setLoadError(res.error || 'Failed to load user profiles from Supabase.');
         setUsers([]);

@@ -1,5 +1,5 @@
 
-import React, { useState, useCallback, useMemo, useEffect } from 'react';
+import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { 
   Project, Indicator, DataPoint, ModalState, IndicatorDataType, RibbonTabConfig, RibbonTabId, FeatureViewType, 
   AggregationType, StatusThresholds, ModalDataAddDataPoint, SuccessStory, LessonLearned, ModalDataSuccessStory, ModalDataLessonLearned,
@@ -65,7 +65,7 @@ import DataPeriodTrackingView from './components/features/DataPeriodTrackingView
 import DatasetsWorkspaceView from './components/features/DatasetsWorkspaceView';
 import StatisticalAnalysisView from './components/features/StatisticalAnalysisView';
 import { recordDocumentVersion } from './services/versionService';
-import { AuthModal } from './components/auth/AuthModal';
+import { AuthModal, AuthModalMode } from './components/auth/AuthModal';
 import { accessControl } from './services/authService';
 import { UserRole, UserProfile, Organisation } from './types';
 import { useUnsavedChangesManager, UnsavedChangesContext } from './hooks/useUnsavedChanges';
@@ -144,14 +144,15 @@ const App: React.FC = () => {
   const [activeAppScreenTab, setActiveAppScreenTab] = useState<RibbonTabId>(activeProjectId ? 'project_home' : 'home');
   const [currentMainView, setCurrentMainView] = useState<FeatureViewType | null>(null);
 
-  // Authentication & Multi-Tenant State
+  // Authentication & Isolated Account Workspace State
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => accessControl.isAuthenticated() ? accessControl.getCurrentUser() : null);
   const [isInitialAuthResolving, setIsInitialAuthResolving] = useState<boolean>(true);
   const [currentOrganisation, setCurrentOrganisation] = useState<Organisation | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [organisations, setOrganisations] = useState<Organisation[]>([]);
+  const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('sign_in');
   const [activeOrgId, setActiveOrgId] = useState<string>('');
   const [activeRole, setActiveRole] = useState<UserRole>(() => accessControl.getCurrentRole());
+  const lastAuthUserIdRef = useRef<string | null>(currentUser?.id || null);
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -220,16 +221,37 @@ const App: React.FC = () => {
     return () => { isMounted = false; };
   }, [currentUser]);
 
-  // Listen to Auth State Changes
+  // Listen to Auth State Changes & strictly isolate cached state across accounts
   useEffect(() => {
     const unsubscribe = accessControl.onAuthChange((session, isResolved) => {
-      setCurrentUser(session?.user || null);
-      if (session?.user) {
-        setActiveRole(session.user.role);
-        if (session.user.organisationId) {
-          setActiveOrgId(session.user.organisationId);
-        } else {
-          setActiveOrgId('');
+      const nextUser = session?.user || null;
+      const nextUserId = nextUser?.id || null;
+
+      if (lastAuthUserIdRef.current !== nextUserId) {
+        lastAuthUserIdRef.current = nextUserId;
+        mealApiClient.clearCache();
+        setCurrentOrganisation(null);
+        setProjects([]);
+        setIndicators([]);
+        setDataPoints([]);
+        setPortfolioIndicators([]);
+        setPortfolioDataPoints([]);
+        setSuccessStories([]);
+        setLessonsLearned([]);
+        setActiveTheoryOfChange(null);
+        setActiveLogFrame(null);
+        setActiveResultsChain(null);
+        setActiveProjectId(null);
+        setCurrentMainView(null);
+        setActiveAppScreenTab('home');
+      }
+
+      setCurrentUser(nextUser);
+      if (nextUser) {
+        setActiveRole(nextUser.role);
+        setActiveOrgId(nextUser.organisationId || '');
+        if (!nextUser.organisationId && isResolved) {
+          accessControl.ensureCurrentUserWorkspace().catch(() => {});
         }
       } else {
         setActiveRole('viewer');
@@ -240,11 +262,16 @@ const App: React.FC = () => {
       }
     });
     return unsubscribe;
-  }, []);
+  }, [setActiveProjectId]);
 
   const initializeData = useCallback(async () => {
     if (isInitialAuthResolving) return;
-    if (!currentUser || !currentUser.organisationId) {
+    let resolvedUser = currentUser;
+    if (resolvedUser && !resolvedUser.organisationId) {
+      resolvedUser = await accessControl.ensureCurrentUserWorkspace();
+    }
+
+    if (!resolvedUser || !resolvedUser.organisationId) {
       setProjects([]);
       setIndicators([]);
       setDataPoints([]);
@@ -263,17 +290,10 @@ const App: React.FC = () => {
 
     setIsLoading(true);
     try {
-      const orgId = currentUser.role === 'platform_admin' && activeOrgId
-        ? activeOrgId
-        : currentUser.organisationId;
+      const orgId = resolvedUser.organisationId;
 
-      // Boot ONLY with organisation-scoped paginated projects (zero global indicators/data_points table scans)
-      const [projPageRes, orgsRes] = await Promise.all([
-        mealApiClient.getProjectsPage({ organisationId: orgId, page: 1, pageSize: 50 }),
-        currentUser.role === 'platform_admin'
-          ? mealApiClient.getOrganisations()
-          : Promise.resolve({ success: true, data: [] as Organisation[] })
-      ]);
+      // Boot strictly with this account's own organisation-scoped paginated projects
+      const projPageRes = await mealApiClient.getProjectsPage({ organisationId: orgId, page: 1, pageSize: 50 });
 
       if (!projPageRes.success && projPageRes.error) {
         setError(`Database error: ${projPageRes.error}`);
@@ -288,10 +308,6 @@ const App: React.FC = () => {
         hasMore: Boolean(projPage?.hasMore),
         isLoadingMore: false
       });
-
-      if (orgsRes.data && orgsRes.data.length > 0) {
-        setOrganisations(orgsRes.data);
-      }
 
       if (projectsData.length > 0) {
         if (!activeProjectId || !projectsData.some(p => p.id === activeProjectId)) {
@@ -309,7 +325,7 @@ const App: React.FC = () => {
       setProjectsLoaded(true);
       setIsLoading(false);
     }
-  }, [isInitialAuthResolving, currentUser, activeOrgId, activeProjectId, setActiveProjectId]);
+  }, [isInitialAuthResolving, currentUser, activeProjectId, setActiveProjectId]);
 
   useEffect(() => {
     initializeData();
@@ -505,9 +521,7 @@ const App: React.FC = () => {
   }, [activeProjectId, dataPointsMeta, indicators]);
 
   const handleLoadMoreProjects = useCallback(async () => {
-    const orgId = currentUser?.role === 'platform_admin' && activeOrgId
-      ? activeOrgId
-      : currentUser?.organisationId;
+    const orgId = currentUser?.organisationId;
     if (!orgId || projectsMeta.isLoadingMore || !projectsMeta.hasMore) return;
     const nextPage = projectsMeta.page + 1;
     setProjectsMeta(prev => ({ ...prev, isLoadingMore: true }));
@@ -530,7 +544,7 @@ const App: React.FC = () => {
     } catch {
       setProjectsMeta(prev => ({ ...prev, isLoadingMore: false }));
     }
-  }, [currentUser, activeOrgId, projectsMeta]);
+  }, [currentUser, projectsMeta]);
 
   // Intentionally do not force-redirect away from selected ribbon tabs when activeProjectId is null;
   // renderMainContent presents an inline project selector for project-scoped views instead.
@@ -550,11 +564,13 @@ const App: React.FC = () => {
 
   // Project CRUD
   const handleCreateProject = useCallback(async (projectData: Omit<Project, 'id'>) => {
-    const targetOrgId = currentUser?.role === 'platform_admin' && activeOrgId
-      ? activeOrgId
-      : (currentUser?.organisationId || activeOrgId);
+    let targetOrgId = currentUser?.organisationId || activeOrgId;
+    if (!targetOrgId && currentUser) {
+      const repaired = await accessControl.ensureCurrentUserWorkspace();
+      targetOrgId = repaired?.organisationId || '';
+    }
     if (!targetOrgId) {
-      const msg = "No organisation assigned to your account. Cannot create project.";
+      const msg = "Workspace organisation could not be resolved. Please sign out and sign back in.";
       setError(msg);
       throw new Error(msg);
     }
@@ -658,20 +674,9 @@ const App: React.FC = () => {
     setError("Role changes must be configured by an administrator in Supabase user profiles.");
   }, []);
 
-  const handleOrgChange = useCallback((orgId: string) => {
-    if (currentUser?.role !== 'platform_admin') return;
-    mealApiClient.clearCache();
-    setActiveOrgId(orgId);
-    mealApiClient.logAudit({
-      organisationId: orgId,
-      actorName: currentUser.name,
-      actorRole: activeRole,
-      action: 'Organisation Switched',
-      entityType: 'Organisation',
-      entityId: orgId,
-      details: `Switched active organization to ${orgId}`
-    });
-  }, [currentUser, activeRole]);
+  const handleOrgChange = useCallback((_orgId: string) => {
+    // Accounts are strictly isolated to their own organisation workspace.
+  }, []);
 
   const handleSignOut = useCallback(async () => {
     await accessControl.signOut();
@@ -1469,11 +1474,11 @@ const App: React.FC = () => {
       return (
         <div className="flex flex-col justify-center items-center h-80 text-center px-4">
           <div className="flex items-center gap-2 mb-3">
-            <span className="text-sm font-bold tracking-wider text-neutral-800">MEAL INSIGHTS OS</span>
+            <span className="text-sm font-bold tracking-wider text-neutral-800">MEALOS ANALYTICA</span>
           </div>
           <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-primary mb-3"></div>
-          <p className="text-neutral-700 font-medium">Resolving authenticated session and institutional profile...</p>
-          <p className="text-neutral-500 text-xs mt-1">Loading your organisation workspace</p>
+          <p className="text-neutral-700 font-medium">Resolving your workspace session...</p>
+          <p className="text-neutral-500 text-xs mt-1">Loading your private organisation data</p>
         </div>
       );
     }
@@ -1484,13 +1489,31 @@ const App: React.FC = () => {
           <div className="w-12 h-12 rounded-full bg-primary-50 text-primary flex items-center justify-center mx-auto">
             <ShieldCheckIcon className="w-7 h-7" />
           </div>
-          <h2 className="text-xl font-bold text-neutral-900">Institutional Sign-In Required</h2>
+          <div>
+            <h2 className="text-xl font-bold text-neutral-900">Welcome to Mealos Analytica</h2>
+            <p className="text-xs font-medium text-neutral-500 mt-0.5">Produced by Analytica Technologies</p>
+          </div>
           <p className="text-sm text-neutral-600">
-            Sign in with your Supabase institutional account to access your organisation&apos;s live MEAL projects, indicators, and reports.
+            Sign in or create an account to launch your private, isolated M&amp;E workspace with full access to projects, data sheets, statistical analysis, and reports.
           </p>
-          <div className="pt-2">
-            <Button onClick={() => setIsAuthModalOpen(true)} variant="primary">
-              Sign In / Register
+          <div className="pt-2 flex items-center justify-center gap-3">
+            <Button
+              onClick={() => {
+                setAuthModalMode('sign_in');
+                setIsAuthModalOpen(true);
+              }}
+              variant="primary"
+            >
+              Sign In
+            </Button>
+            <Button
+              onClick={() => {
+                setAuthModalMode('sign_up');
+                setIsAuthModalOpen(true);
+              }}
+              variant="secondary"
+            >
+              Create Account
             </Button>
           </div>
         </div>
@@ -1499,15 +1522,17 @@ const App: React.FC = () => {
 
     if (!currentUser.organisationId) {
       return (
-        <div className="max-w-lg mx-auto my-12 bg-amber-50 border border-amber-200 rounded-xl shadow-sm p-8 text-center space-y-3">
-          <ShieldCheckIcon className="w-10 h-10 text-amber-600 mx-auto" />
-          <h2 className="text-lg font-bold text-amber-950">Account Pending Organisation Assignment</h2>
-          <p className="text-sm text-amber-900">
-            Your account (<span className="font-mono font-semibold">{currentUser.email}</span>) has been authenticated, but no institutional organisation has been assigned yet.
+        <div className="max-w-lg mx-auto my-12 bg-white border border-neutral-200 rounded-xl shadow-sm p-8 text-center space-y-3">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto"></div>
+          <h2 className="text-lg font-bold text-neutral-900">Setting Up Your Organisation Workspace</h2>
+          <p className="text-sm text-neutral-600">
+            Preparing your private workspace for <span className="font-mono font-semibold">{currentUser.email}</span>...
           </p>
-          <p className="text-xs text-amber-800">
-            Please contact your organisation administrator to assign your profile to a workspace before accessing project data.
-          </p>
+          <div className="pt-1">
+            <Button size="sm" variant="primary" onClick={() => initializeData()}>
+              Initialize Workspace
+            </Button>
+          </div>
         </div>
       );
     }
@@ -1570,7 +1595,7 @@ const App: React.FC = () => {
                 return (
                   <MealWorkspaceView
                     organisation={currentOrganisation}
-                    organisations={organisations}
+                    organisations={currentOrganisation ? [currentOrganisation] : []}
                     projects={projects}
                     activeProject={activeProject}
                     projectIndicators={projectIndicators}
@@ -1714,7 +1739,20 @@ const App: React.FC = () => {
             case 'project_map':
                 return <ProjectMapView activeProject={activeProject} />;
             case 'ai_insights':
-                return <AIInsightsView activeProject={activeProject!} projectIndicators={projectIndicators} />;
+                return (
+                  <AIInsightsView
+                    activeProject={activeProject}
+                    organisation={currentOrganisation}
+                    projectIndicators={projectIndicators}
+                    dataPoints={dataPoints}
+                    theoryOfChange={activeTheoryOfChange}
+                    logFrame={activeLogFrame}
+                    resultsChain={activeResultsChain}
+                    successStories={successStories}
+                    lessonsLearned={lessonsLearned}
+                    onNavigateView={(view) => navigateToView(view)}
+                  />
+                );
             case 'generate_report':
             case 'report_templates':
             case 'export_visuals':
@@ -1845,7 +1883,7 @@ const App: React.FC = () => {
                 return (
                   <MealWorkspaceView
                     organisation={currentOrganisation}
-                    organisations={organisations}
+                    organisations={currentOrganisation ? [currentOrganisation] : []}
                     projects={projects}
                     activeProject={activeProject}
                     projectIndicators={projectIndicators}
@@ -1973,27 +2011,9 @@ const App: React.FC = () => {
               <span className="text-neutral-400 font-medium">Organisation:</span>
               {!currentUser ? (
                 <span className="text-neutral-400 italic">Not Signed In</span>
-              ) : !currentUser.organisationId && !currentOrganisation ? (
-                <span className="font-medium text-amber-300 bg-amber-950/80 px-2 py-0.5 rounded border border-amber-800" title="Account created, pending admin assignment to an institutional tenant">
-                  Unassigned (Awaiting Assignment)
-                </span>
-              ) : currentUser.role === 'platform_admin' ? (
-                organisations.length > 0 ? (
-                  <select
-                    value={activeOrgId}
-                    onChange={(e) => handleOrgChange(e.target.value)}
-                    className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded px-2 py-0.5 text-xs font-semibold focus:outline-none focus:border-primary-400 cursor-pointer"
-                  >
-                    {organisations.map(org => (
-                      <option key={org.id} value={org.id}>{org.name}</option>
-                    ))}
-                  </select>
-                ) : (
-                  <span className="text-neutral-400 italic">No organisation yet</span>
-                )
               ) : (
                 <span className="font-semibold text-neutral-200 bg-neutral-800 px-2 py-0.5 rounded border border-neutral-700">
-                  {currentOrganisation?.name || organisations.find(o => o.id === currentUser.organisationId)?.name || 'Loading organisation...'}
+                  {currentOrganisation?.name || 'Your Workspace'}
                 </span>
               )}
             </div>
@@ -2049,7 +2069,10 @@ const App: React.FC = () => {
             <div className="flex items-center gap-2">
               <span className="text-neutral-400 text-xs">Not Signed In</span>
               <button
-                onClick={() => setIsAuthModalOpen(true)}
+                onClick={() => {
+                  setAuthModalMode('sign_in');
+                  setIsAuthModalOpen(true);
+                }}
                 className="bg-primary hover:bg-primary-600 text-white px-2.5 py-0.5 rounded text-xs font-semibold cursor-pointer shadow-xs transition-colors"
               >
                 Sign In / Register
@@ -2171,6 +2194,7 @@ const App: React.FC = () => {
         isOpen={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
         onAuthSuccess={initializeData}
+        initialMode={authModalMode}
       />
 
       {/* --- Unsaved Changes Navigation Confirmation Modal --- */}

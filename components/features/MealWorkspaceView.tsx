@@ -1660,19 +1660,6 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              {isPlatformAdmin && organisations.length > 0 && onSwitchOrganisationPlatformAdmin && (
-                <div className="text-xs">
-                  <label className="block text-[10px] font-mono uppercase text-neutral-500 mb-0.5">Platform Admin Org Scope</label>
-                  <select
-                    value={organisation?.id || ''}
-                    onChange={(e) => onSwitchOrganisationPlatformAdmin(e.target.value)}
-                    className="px-2.5 py-1.5 border border-neutral-300 rounded bg-white text-xs font-semibold"
-                  >
-                    {organisations.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
-                  </select>
-                </div>
-              )}
-
               {canAdminOrg && (
                 <div className="text-xs">
                   <label className="inline-flex items-center gap-2 px-3 py-1.5 border border-neutral-300 rounded bg-white hover:bg-neutral-50 font-medium cursor-pointer">

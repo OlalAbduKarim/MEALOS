@@ -110,20 +110,149 @@ class AccessControlService {
     }
   }
 
-  private async syncSupabaseUser(sbUser: any, token: string) {
+  private clearActiveProjectSelection(): void {
+    try {
+      const storage = getSafeStorage();
+      storage.removeItem('me_tracker_active_project_id');
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  private generateUniqueOrgId(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `org_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    }
+    return `org_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  private async provisionUserWorkspaceInDb(params: {
+    userId: string;
+    email: string;
+    name: string;
+    orgId: string;
+    orgName: string;
+    role: UserRole;
+  }): Promise<{ orgId: string; orgName: string; role: UserRole }> {
+    const cleanOrgId = params.orgId || `org_${params.userId.replace(/-/g, '')}`;
+    const cleanOrgName = params.orgName.trim() || `${params.name}'s Organisation`;
+    const orgCode = cleanOrgName
+      .replace(/[^a-zA-Z0-9\s]/g, '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 3)
+      .map(w => w[0])
+      .join('')
+      .toUpperCase()
+      .slice(0, 6) || 'ORG';
+
+    if (supabase) {
+      try {
+        const { data: existingOrg } = await supabase
+          .from('organisations')
+          .select('id, name')
+          .eq('id', cleanOrgId)
+          .maybeSingle();
+
+        if (!existingOrg) {
+          const { error: orgErr } = await supabase.from('organisations').insert({
+            id: cleanOrgId,
+            name: cleanOrgName,
+            code: orgCode,
+            currency: 'USD ($)'
+          });
+          if (orgErr) {
+            console.warn('[AuthService] Organisation provision notice:', orgErr.message);
+          }
+        } else if (existingOrg.name !== cleanOrgName && params.orgName.trim()) {
+          await supabase
+            .from('organisations')
+            .update({ name: cleanOrgName })
+            .eq('id', cleanOrgId);
+        }
+
+        const { error: profErr } = await supabase.from('user_profiles').upsert({
+          id: params.userId,
+          email: params.email,
+          name: params.name,
+          role: params.role,
+          organisation_id: cleanOrgId,
+          active_project_ids: []
+        });
+        if (profErr) {
+          console.warn('[AuthService] Profile provision notice:', profErr.message);
+        }
+      } catch (e) {
+        console.warn('[AuthService] Workspace auto-provision notice:', e);
+      }
+    }
+
+    return { orgId: cleanOrgId, orgName: cleanOrgName, role: params.role };
+  }
+
+  private async syncSupabaseUser(
+    sbUser: any,
+    token: string,
+    overrides?: { fallbackName?: string; fallbackOrgId?: string; fallbackOrgName?: string }
+  ) {
+    const previousUserId = this.currentSession?.user?.id;
+    if (previousUserId && previousUserId !== sbUser.id) {
+      this.clearActiveProjectSelection();
+    }
+
+    const metadata = sbUser.user_metadata || {};
+    const resolvedName =
+      overrides?.fallbackName ||
+      metadata.name ||
+      sbUser.email?.split('@')[0] ||
+      'Account Owner';
+    const fallbackOrgId =
+      overrides?.fallbackOrgId ||
+      metadata.organisation_id ||
+      `org_${String(sbUser.id || '').replace(/-/g, '')}`;
+    const fallbackOrgName =
+      overrides?.fallbackOrgName ||
+      metadata.organisation_name ||
+      `${resolvedName}'s Organisation`;
+
     let profile: UserProfile | null = null;
     if (supabase) {
       try {
-        const { data } = await supabase.from('user_profiles').select('*').eq('id', sbUser.id).maybeSingle();
-        if (data) {
+        const { data } = await supabase
+          .from('user_profiles')
+          .select('*')
+          .eq('id', sbUser.id)
+          .maybeSingle();
+
+        if (data && data.organisation_id) {
+          const normalizedRole: UserRole =
+            data.role === 'platform_admin' ? 'org_admin' : ((data.role as UserRole) || 'org_admin');
           profile = {
             id: data.id,
-            email: data.email,
-            name: data.name,
-            role: data.role as UserRole,
-            organisationId: data.organisation_id || '',
+            email: data.email || sbUser.email || '',
+            name: data.name || resolvedName,
+            role: normalizedRole,
+            organisationId: data.organisation_id,
             activeProjectIds: data.active_project_ids || []
           };
+
+          // Ensure organisation row exists for this profile (recover if deleted or partial)
+          const { data: orgRow } = await supabase
+            .from('organisations')
+            .select('id')
+            .eq('id', data.organisation_id)
+            .maybeSingle();
+          if (!orgRow) {
+            await this.provisionUserWorkspaceInDb({
+              userId: sbUser.id,
+              email: profile.email,
+              name: profile.name,
+              orgId: data.organisation_id,
+              orgName: fallbackOrgName,
+              role: normalizedRole
+            });
+          }
         }
       } catch (err) {
         console.warn('[AuthService] User profile query notice:', err);
@@ -131,43 +260,23 @@ class AccessControlService {
     }
 
     if (!profile) {
-      const metadata = sbUser.user_metadata || {};
-      const orgId = metadata.organisation_id || `org_${sbUser.id.substring(0, 8)}`;
+      const provisioned = await this.provisionUserWorkspaceInDb({
+        userId: sbUser.id,
+        email: sbUser.email || '',
+        name: resolvedName,
+        orgId: fallbackOrgId,
+        orgName: fallbackOrgName,
+        role: 'org_admin'
+      });
+
       profile = {
         id: sbUser.id,
         email: sbUser.email || '',
-        name: metadata.name || sbUser.email?.split('@')[0] || 'MEAL Professional',
-        role: (metadata.role as UserRole) || 'meal_officer',
-        organisationId: orgId,
+        name: resolvedName,
+        role: provisioned.role,
+        organisationId: provisioned.orgId,
         activeProjectIds: []
       };
-
-      // Persist profile to Supabase user_profiles if connected
-      if (supabase) {
-        try {
-          // Check if organisation exists
-          const { data: existingOrg } = await supabase.from('organisations').select('id').eq('id', orgId).maybeSingle();
-          if (!existingOrg) {
-            await supabase.from('organisations').insert({
-              id: orgId,
-              name: metadata.organisation_name || `${profile.name}'s Organisation`,
-              code: 'ORG',
-              currency: 'USD ($)'
-            });
-          }
-
-          await supabase.from('user_profiles').upsert({
-            id: profile.id,
-            email: profile.email,
-            name: profile.name,
-            role: profile.role,
-            organisation_id: profile.organisationId,
-            active_project_ids: profile.activeProjectIds
-          });
-        } catch (e) {
-          console.warn('[AuthService] Profile auto-provision notice:', e);
-        }
-      }
     }
 
     const session: UserSession = {
@@ -181,6 +290,20 @@ class AccessControlService {
     this.currentSession = session;
     this.persistSession(session);
     this.notifySubscribers();
+  }
+
+  async ensureCurrentUserWorkspace(): Promise<UserProfile | null> {
+    if (!supabase) return this.currentSession?.user || null;
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.user) {
+        await this.syncSupabaseUser(session.user, session.access_token);
+        return this.currentSession?.user || null;
+      }
+    } catch (e) {
+      console.warn('[AuthService] Workspace verification notice:', e);
+    }
+    return this.currentSession?.user || null;
   }
 
   private restoreSession(): void {
@@ -233,23 +356,32 @@ class AccessControlService {
   }
 
   // --- Real Supabase Auth Methods ---
-  async signUp(email: string, password: string, name: string, role: UserRole, orgName?: string): Promise<{ success: boolean; error?: string }> {
+  async signUp(
+    email: string,
+    password: string,
+    name: string,
+    _role: UserRole = 'org_admin',
+    orgName?: string
+  ): Promise<{ success: boolean; error?: string; requiresEmailConfirmation?: boolean }> {
     if (!supabase) {
       return { success: false, error: 'Database authentication client is unavailable.' };
     }
     try {
-      // Prevent self-elevation to privileged administrative roles on public registration
-      const safeRole: UserRole = (role === 'platform_admin' || role === 'org_admin') ? 'meal_officer' : role;
-      const orgId = `org_${Math.random().toString(36).substring(2, 9)}`;
+      const cleanName = name.trim() || email.split('@')[0] || 'Account Owner';
+      const cleanOrgName = (orgName || '').trim() || `${cleanName}'s Organisation`;
+      // Each account owns an independent private organisation with full org_admin access (never platform_admin)
+      const assignedRole: UserRole = 'org_admin';
+      const orgId = this.generateUniqueOrgId();
+
       const { data, error } = await supabase.auth.signUp({
         email,
         password,
         options: {
           data: {
-            name,
-            role: safeRole,
+            name: cleanName,
+            role: assignedRole,
             organisation_id: orgId,
-            organisation_name: orgName || `${name}'s Organisation`
+            organisation_name: cleanOrgName
           }
         }
       });
@@ -258,29 +390,33 @@ class AccessControlService {
         return { success: false, error: error.message };
       }
 
-      if (data.user) {
-        // Create initial organisation
-        await supabase.from('organisations').insert({
-          id: orgId,
-          name: orgName || `${name}'s Organisation`,
-          code: orgName ? orgName.substring(0, 4).toUpperCase() : 'MEAL',
-          currency: 'USD ($)'
-        });
+      let activeUser = data.user;
+      let activeSession = data.session;
 
-        // Create user profile
-        await supabase.from('user_profiles').insert({
-          id: data.user.id,
-          email: data.user.email!,
-          name,
-          role: safeRole,
-          organisation_id: orgId,
-          active_project_ids: []
-        });
-
-        if (data.session) {
-          await this.syncSupabaseUser(data.user, data.session.access_token);
+      // If database trigger auto-confirmed the account or email confirmation was disabled, sign in immediately
+      if (activeUser && !activeSession) {
+        const signInRes = await supabase.auth.signInWithPassword({ email, password });
+        if (signInRes.data?.session && signInRes.data?.user) {
+          activeSession = signInRes.data.session;
+          activeUser = signInRes.data.user;
         }
       }
+
+      if (!activeUser || !activeSession) {
+        return {
+          success: false,
+          requiresEmailConfirmation: true,
+          error:
+            'Your account was created, but Supabase Email Confirmation is currently enabled so no live session was returned. Disable "Confirm email" in Supabase Dashboard → Authentication → Providers → Email (and run the latest SQL migration) so new users log in immediately.'
+        };
+      }
+
+      this.clearActiveProjectSelection();
+      await this.syncSupabaseUser(activeUser, activeSession.access_token, {
+        fallbackName: cleanName,
+        fallbackOrgId: orgId,
+        fallbackOrgName: cleanOrgName
+      });
 
       return { success: true };
     } catch (e: any) {
@@ -303,6 +439,7 @@ class AccessControlService {
       }
 
       if (data.session && data.user) {
+        this.clearActiveProjectSelection();
         await this.syncSupabaseUser(data.user, data.session.access_token);
       }
 
@@ -337,6 +474,10 @@ class AccessControlService {
   }
 
   loginAs(userProfile: UserProfile): UserSession {
+    const previousUserId = this.currentSession?.user?.id;
+    if (previousUserId && previousUserId !== userProfile.id) {
+      this.clearActiveProjectSelection();
+    }
     const session: UserSession = {
       user: userProfile,
       token: `sess_${userProfile.id}_${Date.now()}`,
@@ -354,6 +495,7 @@ class AccessControlService {
 
   logout(): void {
     this.currentSession = null;
+    this.clearActiveProjectSelection();
     this.persistSession(null);
     this.notifySubscribers();
   }
@@ -377,24 +519,24 @@ class AccessControlService {
     return this.getCurrentUser().role;
   }
 
-  // --- Granular Security Policy Checks ---
+  // --- Granular Security Policy Checks (Strictly Isolated Per Account Organisation) ---
   canAccessOrganisation(targetOrgId: string): boolean {
     const user = this.getCurrentUser();
-    if (user.role === 'platform_admin') return true;
+    if (!user.organisationId || !targetOrgId) return false;
     return user.organisationId === targetOrgId;
   }
 
   canAccessProject(project: Project | null): boolean {
     if (!project) return false;
     const user = this.getCurrentUser();
-    if (user.role === 'platform_admin') return true;
-    if (project.organisationId && user.organisationId && project.organisationId !== user.organisationId) return false;
-    if (user.role === 'org_admin' || user.role === 'meal_officer') return true;
+    if (!user.organisationId) return false;
+    if (project.organisationId && project.organisationId !== user.organisationId) return false;
+    if (user.role === 'platform_admin' || user.role === 'org_admin' || user.role === 'meal_officer') return true;
     if (user.activeProjectIds.length === 0) return true;
     return user.activeProjectIds.includes(project.id);
   }
 
-  canMutateProject(project?: Project | null): boolean {
+  canMutateProject(_project?: Project | null): boolean {
     const role = this.getCurrentRole();
     if (role === 'viewer' || role === 'enumerator' || role === 'analyst') return false;
     if (role === 'platform_admin' || role === 'org_admin' || role === 'project_manager') return true;

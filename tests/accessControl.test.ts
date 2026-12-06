@@ -128,13 +128,21 @@ describe('Security & Access Control Tests (RBAC & Safeguarding)', () => {
     expect(accessControl.canAccessSafeguardingRecord(safeguardingComplaint)).toBe(true);
   });
 
-  // 7. Organisation Boundary Isolation
-  it('enforces tenant boundary isolation between organisations', () => {
+  // 7. Strict Per-Account / Per-Organisation Boundary Isolation
+  it('enforces strict tenant boundary isolation between organisations for all roles', () => {
     const mealLead = INSTITUTIONAL_USERS.find(u => u.role === 'meal_officer')!; // Org GHEA
     accessControl.loginAs(mealLead);
 
     expect(accessControl.canAccessOrganisation('org_gh_health')).toBe(true);
     expect(accessControl.canAccessOrganisation('org_other_tenant')).toBe(false);
+    expect(accessControl.canAccessProject(testProject)).toBe(true);
+    expect(accessControl.canAccessProject({ ...testProject, organisationId: 'org_other_tenant' })).toBe(false);
+
+    const admin = INSTITUTIONAL_USERS.find(u => u.role === 'platform_admin')!;
+    accessControl.loginAs(admin);
+    expect(accessControl.canAccessOrganisation('org_gh_health')).toBe(true);
+    expect(accessControl.canAccessOrganisation('org_other_tenant')).toBe(false);
+    expect(accessControl.canAccessProject({ ...testProject, organisationId: 'org_other_tenant' })).toBe(false);
   });
 
 });

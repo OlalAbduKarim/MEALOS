@@ -151,20 +151,21 @@ describe('Frontend Bug Fixes and Enhancements Test Suite', () => {
       }
     });
 
-    it('safely handles unassigned accounts without defaulting to demo orgs', () => {
-      const unassignedUser = {
-        id: 'user_unassigned_001',
+    it('auto-provisions independent organisation workspace for new accounts without awaiting manual assignment', () => {
+      accessControl.loginAs({
+        id: 'user_new_001',
         name: 'New Registered User',
         email: 'user@example.org',
-        role: 'meal_officer' as const,
-        organisationId: '',
+        role: 'org_admin',
+        organisationId: 'org_user_new_001',
         activeProjectIds: []
-      };
+      });
 
-      expect(unassignedUser.organisationId).toBe('');
-      // UI displays 'Unassigned (Awaiting Assignment)' instead of demo fallback
-      const displayLabel = unassignedUser.organisationId ? 'Assigned' : 'Unassigned (Awaiting Assignment)';
-      expect(displayLabel).toBe('Unassigned (Awaiting Assignment)');
+      const currentUser = accessControl.getCurrentUser();
+      expect(currentUser.organisationId).toBe('org_user_new_001');
+      expect(currentUser.role).toBe('org_admin');
+      expect(accessControl.canMutateProject()).toBe(true);
+      expect(accessControl.canMutateIndicator()).toBe(true);
     });
   });
 
@@ -265,7 +266,7 @@ describe('Frontend Bug Fixes and Enhancements Test Suite', () => {
       expect(accessControl.isAuthenticated()).toBe(false);
     });
 
-    it('notifies auth subscribers with resolution state and prevents self-elevation on signUp', async () => {
+    it('provisions independent org_admin account (never platform_admin) with entered org name and logs in immediately', async () => {
       let receivedResolvedFlag: boolean | undefined;
       const unsub = accessControl.onAuthChange((_session, isResolved) => {
         receivedResolvedFlag = isResolved;
@@ -274,17 +275,54 @@ describe('Frontend Bug Fixes and Enhancements Test Suite', () => {
       unsub();
 
       if (supabase) {
+        const mockSession = {
+          access_token: 'tok_new_user',
+          user: {
+            id: '00000000-0000-4000-8000-000000000123',
+            email: 'owner@horizon.org',
+            user_metadata: {
+              name: 'Horizon Owner',
+              role: 'org_admin',
+              organisation_id: 'org_custom_1',
+              organisation_name: 'Horizon NGO'
+            }
+          }
+        };
         const signUpSpy = vi.spyOn(supabase.auth, 'signUp').mockResolvedValue({
-          data: { user: null, session: null },
+          data: { user: mockSession.user, session: mockSession },
           error: null
         } as any);
+        const fromSpy = vi.spyOn(supabase, 'from').mockImplementation(() => ({
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: null, error: null })
+            })
+          }),
+          insert: async () => ({ error: null }),
+          upsert: async () => ({ error: null }),
+          update: () => ({
+            eq: async () => ({ error: null })
+          })
+        } as any));
 
-        await accessControl.signUp('test@example.org', 'Password123!', 'Test User', 'platform_admin', 'Test Org');
+        const res = await accessControl.signUp(
+          'owner@horizon.org',
+          'Password123!',
+          'Horizon Owner',
+          'platform_admin',
+          'Horizon NGO'
+        );
 
+        expect(res.success).toBe(true);
         expect(signUpSpy).toHaveBeenCalledTimes(1);
         const callArgs = signUpSpy.mock.calls[0]?.[0] as any;
-        expect(callArgs?.options?.data?.role).toBe('meal_officer');
+        expect(callArgs?.options?.data?.role).toBe('org_admin');
+        expect(callArgs?.options?.data?.organisation_name).toBe('Horizon NGO');
+        expect(callArgs?.options?.data?.organisation_id).toMatch(/^org_/);
+        expect(accessControl.isAuthenticated()).toBe(true);
+        expect(accessControl.getCurrentUser().role).toBe('org_admin');
 
+        fromSpy.mockRestore();
         signUpSpy.mockRestore();
       }
     });

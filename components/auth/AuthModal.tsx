@@ -1,41 +1,52 @@
-import React, { useState } from 'react';
-import { UserRole } from '../../types';
+import React, { useEffect, useState } from 'react';
 import { accessControl } from '../../services/authService';
 import Modal from '../ui/Modal';
 import Input from '../ui/Input';
 import Button from '../ui/Button';
 
+export type AuthModalMode = 'sign_in' | 'sign_up' | 'forgot_password';
+
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   onAuthSuccess?: () => void;
+  initialMode?: AuthModalMode;
 }
 
-type AuthMode = 'sign_in' | 'sign_up' | 'forgot_password';
-
-export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuccess }) => {
-  const [mode, setMode] = useState<AuthMode>('sign_in');
+export const AuthModal: React.FC<AuthModalProps> = ({
+  isOpen,
+  onClose,
+  onAuthSuccess,
+  initialMode = 'sign_in'
+}) => {
+  const [mode, setMode] = useState<AuthModalMode>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [orgName, setOrgName] = useState('');
-  const [role, setRole] = useState<UserRole>('meal_officer');
 
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setMode(initialMode);
+      setErrorMessage(null);
+      setSuccessMessage(null);
+    }
+  }, [isOpen, initialMode]);
 
   const resetForm = () => {
     setEmail('');
     setPassword('');
     setName('');
     setOrgName('');
-    setRole('meal_officer');
     setErrorMessage(null);
     setSuccessMessage(null);
   };
 
-  const handleModeChange = (newMode: AuthMode) => {
+  const handleModeChange = (newMode: AuthModalMode) => {
     setMode(newMode);
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -58,11 +69,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
             resetForm();
             onClose();
             onAuthSuccess?.();
-          }, 400);
+          }, 250);
         }
       } else if (mode === 'sign_up') {
         if (!name.trim()) {
           setErrorMessage('Full name is required.');
+          setIsLoading(false);
+          return;
+        }
+        if (!orgName.trim()) {
+          setErrorMessage('Organisation name is required.');
           setIsLoading(false);
           return;
         }
@@ -72,16 +88,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
           return;
         }
 
-        const res = await accessControl.signUp(email.trim(), password, name.trim(), role, orgName.trim() || undefined);
+        const res = await accessControl.signUp(
+          email.trim(),
+          password,
+          name.trim(),
+          'org_admin',
+          orgName.trim()
+        );
         if (!res.success) {
           setErrorMessage(res.error || 'Failed to create account.');
         } else {
-          setSuccessMessage('Account created and registered with Supabase! You are now signed in.');
+          setSuccessMessage('Account and private workspace created! Opening Mealos Analytica...');
           setTimeout(() => {
             resetForm();
             onClose();
             onAuthSuccess?.();
-          }, 600);
+          }, 300);
         }
       } else if (mode === 'forgot_password') {
         const res = await accessControl.resetPassword(email.trim());
@@ -98,7 +120,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
     }
   };
 
-  const modalTitle = 
+  const modalTitle =
     mode === 'sign_in' ? 'Sign In to Mealos Analytica' :
     mode === 'sign_up' ? 'Create Mealos Analytica Account' :
     'Reset Account Password';
@@ -136,29 +158,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
                 id="auth_org"
                 value={orgName}
                 onChange={(e) => setOrgName(e.target.value)}
-                placeholder="e.g. Oak Foundation"
+                placeholder="e.g. Horizon Community Initiative"
                 required
               />
-              <div>
-                <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                  Designated Institutional Role
-                </label>
-                <select
-                  value={role}
-                  onChange={(e) => setRole(e.target.value as UserRole)}
-                  className="w-full border border-neutral-300 rounded px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary"
-                >
-                  <option value="meal_officer">MEAL Officer (M&E Frameworks & Indicators)</option>
-                  <option value="project_manager">Project Manager (Timeline & Workplan)</option>
-                  <option value="reviewer">Data Quality Reviewer (Verification)</option>
-                  <option value="enumerator">Field Enumerator (Data Collection)</option>
-                  <option value="analyst">Statistical Analyst (Dashboards & Analysis)</option>
-                  <option value="viewer">Donor / Auditor (Read-Only)</option>
-                </select>
-                <p className="mt-1 text-[11px] text-neutral-500">
-                  Administrative roles (Org Admin, Platform Admin) must be granted by an existing administrator.
-                </p>
-              </div>
+              <p className="text-[11px] text-neutral-600 bg-neutral-50 border border-neutral-200 rounded px-3 py-2">
+                Your account automatically provisions a private, isolated workspace for your organisation with full access to all projects, data sheets, analysis, and reporting tools.
+              </p>
             </>
           )}
 
@@ -206,7 +211,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
             >
               {isLoading ? 'Processing...' : (
                 mode === 'sign_in' ? 'Sign In' :
-                mode === 'sign_up' ? 'Register Account' :
+                mode === 'sign_up' ? 'Create Account & Enter Workspace' :
                 'Send Reset Link'
               )}
             </Button>
@@ -216,7 +221,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
         <div className="border-t border-neutral-200 pt-3 text-center text-xs text-neutral-600">
           {mode === 'sign_in' ? (
             <p>
-              Don't have an account yet?{' '}
+              Don&apos;t have an account yet?{' '}
               <button
                 type="button"
                 onClick={() => handleModeChange('sign_up')}

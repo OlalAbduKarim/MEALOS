@@ -474,8 +474,8 @@ class PdfDocumentHelper {
 }
 
 export async function fetchLivePdfBundle(config: PdfExportConfig): Promise<PdfGenerationBundle> {
-  const orgRes = await mealApiClient.getOrganisations();
-  const org = (orgRes.data || []).find(o => o.id === config.organisationId) || null;
+  const orgRes = await mealApiClient.getOrganisation(config.organisationId);
+  const org = orgRes.data || null;
 
   if (config.exportType === 'organisation_meal_overview') {
     const overviewRes = await mealApiClient.getOrganisationWorkspaceOverview(config.organisationId);

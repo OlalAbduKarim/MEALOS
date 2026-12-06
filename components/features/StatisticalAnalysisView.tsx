@@ -26,8 +26,10 @@ import {
   computePairedTTest,
   computePearsonCorrelation
 } from '../../utils/statisticsEngine';
-import { ChartBarIcon, DownloadIcon } from '../../constants';
+import { ChartBarIcon, DownloadIcon, SparklesIcon, CheckIcon } from '../../constants';
 import Button from '../ui/Button';
+import SafeMarkdownRenderer from '../ui/SafeMarkdownRenderer';
+import { aiClient, AiGenerationResult } from '../../services/aiClient';
 
 interface StatisticalAnalysisViewProps {
   activeProject: Project | null;
@@ -167,6 +169,12 @@ const StatisticalAnalysisView: React.FC<StatisticalAnalysisViewProps> = ({
   const [pivotCondOp, setPivotCondOp] = useState<DatasetConditionOperator>('>=');
   const [pivotCondVal, setPivotCondVal] = useState<string>('');
   const [pivotBlankHandling, setPivotBlankHandling] = useState<DatasetBlankHandling>('exclude');
+
+  // AI Explanation state for current statistical results
+  const [aiExplanation, setAiExplanation] = useState<AiGenerationResult | null>(null);
+  const [aiExplaining, setAiExplaining] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiCopied, setAiCopied] = useState(false);
 
   const loadSources = useCallback(async () => {
     if (!activeProject) return;
@@ -630,6 +638,109 @@ const StatisticalAnalysisView: React.FC<StatisticalAnalysisViewProps> = ({
       format,
       'Breakdown'
     );
+  };
+
+  // Clear stale AI explanations whenever selected parameters change
+  useEffect(() => {
+    setAiExplanation(null);
+    setAiError(null);
+  }, [
+    activeProject?.id,
+    sourceMode,
+    selectedMethod,
+    selectedDatasetId,
+    descCol,
+    colA,
+    colB,
+    groupByCol,
+    groupMetricCol,
+    groupAName,
+    groupBName,
+    periodAId,
+    periodBId,
+    descPeriodId,
+    trendIndicatorId
+  ]);
+
+  const handleExplainCurrentResults = async () => {
+    if (!activeProject) return;
+    const statsPayload: Record<string, unknown> = {};
+
+    const includeMethod = (id: AnalysisMethodId) => selectedMethod === 'all' || selectedMethod === id;
+
+    if (includeMethod('descriptive') && descriptiveResult && descriptiveResult.n > 0) {
+      statsPayload.descriptiveStatistics = {
+        variable: descriptiveLabel,
+        ...descriptiveResult
+      };
+    }
+    if (includeMethod('paired_t') && pairedTTest) {
+      statsPayload.pairedTTest = {
+        seriesA: seriesALabel,
+        seriesB: seriesBLabel,
+        ...pairedTTest
+      };
+    }
+    if (includeMethod('correlation') && pearsonCorr) {
+      statsPayload.pearsonCorrelation = {
+        seriesX: seriesALabel,
+        seriesY: seriesBLabel,
+        ...pearsonCorr
+      };
+    }
+    if (includeMethod('independent_t') && independentTTest) {
+      statsPayload.independentTTest = independentTTest;
+    }
+    if (includeMethod('anova') && sourceMode === 'dataset' && anovaResult) {
+      statsPayload.oneWayAnova = {
+        groupBy: getColLabel(groupByCol),
+        metric: getColLabel(groupMetricCol),
+        ...anovaResult
+      };
+    }
+    if (includeMethod('pivot') && sourceMode === 'dataset' && pivotBreakdown.length > 0) {
+      statsPayload.pivotBreakdown = {
+        groupBy: getColLabel(groupByCol),
+        metric: groupMetricCol ? getColLabel(groupMetricCol) : null,
+        groups: pivotBreakdown.slice(0, 25)
+      };
+    }
+    if (includeMethod('period_trend') && sourceMode === 'periods' && periodTrajectoryRows.length > 0) {
+      statsPayload.periodTrajectory = {
+        indicator: selectedTrendIndicator?.name || 'Indicator',
+        periods: periodTrajectoryRows
+      };
+    }
+
+    if (Object.keys(statsPayload).length === 0) {
+      setAiError('No valid computed statistical results are currently displayed to explain. Select columns or periods with sufficient numeric data first.');
+      return;
+    }
+
+    setAiExplaining(true);
+    setAiError(null);
+
+    const methodTitle = METHOD_OPTIONS.find((m) => m.id === selectedMethod)?.title || selectedMethod;
+    const sourceLabel =
+      sourceMode === 'dataset'
+        ? `Data Sheet: ${selectedDataset?.name || 'Dataset'} (${rows.length} rows)`
+        : `Reporting Periods (${periods.length} periods)`;
+
+    const res = await aiClient.explainAnalysis({
+      organisationId: activeProject.organisationId,
+      projectName: activeProject.name,
+      sourceLabel,
+      selectedMethod: methodTitle,
+      analysisScope: methodTitle,
+      statsPayload
+    });
+
+    setAiExplaining(false);
+    if (!res.success || !res.data) {
+      setAiError(res.error || 'Failed to generate AI explanation for these results.');
+      return;
+    }
+    setAiExplanation(res.data);
   };
 
   if (!activeProject) {
@@ -2146,6 +2257,70 @@ const StatisticalAnalysisView: React.FC<StatisticalAnalysisViewProps> = ({
           </div>
 
           {/* STEP 3: CLEAN VISUAL RESULTS WORKSPACE */}
+          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                  <SparklesIcon className="w-4 h-4 text-secondary" />
+                  <span>AI Statistical Interpretation</span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Have Gemini explain the currently selected test outputs, significance levels, effect sizes, and caveats in plain programmatic language.
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={handleExplainCurrentResults}
+                disabled={aiExplaining}
+                leftIcon={<SparklesIcon className="w-4 h-4" />}
+                className="whitespace-nowrap shrink-0"
+              >
+                {aiExplaining ? 'Explaining Results...' : 'Explain Results with AI'}
+              </Button>
+            </div>
+
+            {aiError && (
+              <div className="p-3 rounded border border-rose-200 bg-rose-50 text-xs text-rose-800">
+                {aiError}
+              </div>
+            )}
+
+            {aiExplaining && (
+              <div className="p-4 rounded border border-slate-200 bg-slate-50 flex items-center gap-3 text-xs text-slate-600">
+                <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-primary shrink-0" />
+                <span>Interpreting active statistical output...</span>
+              </div>
+            )}
+
+            {aiExplanation && !aiExplaining && (
+              <div className="border border-slate-200 rounded-md bg-slate-50/40 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                  <span className="text-xs font-semibold text-slate-800">
+                    AI Explanation ({METHOD_OPTIONS.find((m) => m.id === selectedMethod)?.title || 'Analysis'})
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(aiExplanation.content);
+                        setAiCopied(true);
+                        setTimeout(() => setAiCopied(false), 2000);
+                      } catch {
+                        // ignore clipboard errors
+                      }
+                    }}
+                    leftIcon={aiCopied ? <CheckIcon className="w-3.5 h-3.5" /> : undefined}
+                  >
+                    {aiCopied ? 'Copied' : 'Copy'}
+                  </Button>
+                </div>
+                <SafeMarkdownRenderer markdown={aiExplanation.content} />
+              </div>
+            )}
+          </div>
+
           {selectedMethod === 'descriptive' && renderDescriptiveSection()}
           {selectedMethod === 'paired_t' && renderPairedTTestSection()}
           {selectedMethod === 'correlation' && renderCorrelationSection()}

@@ -67,7 +67,7 @@ function assertOrgAccess(ctx: AuthedUserContext, targetOrgId: string) {
     err.status = 400;
     throw err;
   }
-  if (ctx.role !== 'platform_admin' && ctx.organisationId !== targetOrgId) {
+  if (!ctx.organisationId || ctx.organisationId !== targetOrgId) {
     const err: any = new Error('Forbidden: Cross-organisation access denied.');
     err.status = 403;
     throw err;
