@@ -1928,6 +1928,21 @@ class MealApiClient {
     }
   }
 
+  async deleteMealReport(id: string): Promise<ApiResponse<boolean>> {
+    if (!supabase) {
+      return { success: false, error: 'Supabase client is not configured.' };
+    }
+    try {
+      const { error } = await supabase.from('meal_reports').delete().eq('id', id);
+      if (error) {
+        return { success: false, error: error.message };
+      }
+      return { success: true, data: true, source: 'supabase' };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Failed to delete MEAL report.' };
+    }
+  }
+
   // ==================== AUDIT LOGS ====================
   async getAuditLogs(organisationId?: string, projectId?: string): Promise<AuditLog[]> {
     if (!supabase) return [];

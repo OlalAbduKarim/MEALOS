@@ -3,6 +3,8 @@ import cors from 'cors';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { createAiRouter } from './server/aiRouter';
+import { createTeamRouter } from './server/teamRouter';
+import { createIntegrationsRouter, createPublicApiV1Router } from './server/integrationsRouter';
 
 async function startServer() {
   const app = express();
@@ -12,8 +14,11 @@ async function startServer() {
   app.use(cors());
   app.use(express.json({ limit: '10mb' }));
 
-  // Mount server-side Gemini AI endpoints (secrets never leave backend).
+  // Mount server-side Gemini AI, team provisioning, and integrations endpoints.
   app.use('/api/ai', createAiRouter());
+  app.use('/api/team', createTeamRouter());
+  app.use('/api/integrations', createIntegrationsRouter());
+  app.use('/api/v1', createPublicApiV1Router());
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'mealos-analytica', producer: 'Analytica Technologies' });
@@ -21,7 +26,7 @@ async function startServer() {
 
   if (!isProd) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa'
     });
     app.use(vite.middlewares);

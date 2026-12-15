@@ -1217,7 +1217,8 @@ const DatasetsWorkspaceView: React.FC<DatasetsWorkspaceViewProps> = ({
       selectedDataset.name.replace(/[^a-z0-9]/gi, '_'),
       exportRows,
       format,
-      selectedDataset.name
+      selectedDataset.name,
+      selectedDataset.columnsSchema
     );
   };
 

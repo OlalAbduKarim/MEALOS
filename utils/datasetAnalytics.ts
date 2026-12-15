@@ -16,6 +16,7 @@ import {
 } from '../types';
 import { resolveStatusThresholds } from './mneUtils';
 import { resolveRowWithFormulas } from './formulaEngine';
+import { generateDataSheetExcelBuffer, triggerBlobDownload } from './exportEngine';
 
 export function parseNumericValue(val: unknown): number | null {
   if (val === null || val === undefined) return null;
@@ -684,34 +685,33 @@ export function exportRowsToSpreadsheet(
   filenameBase: string,
   rows: Record<string, unknown>[],
   format: 'csv' | 'xlsx',
-  sheetName = 'MEAL Export'
-): void {
-  const safeRows = rows.map((row) => {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(row)) {
-      out[k] = sanitizeSpreadsheetCell(v);
-    }
-    return out;
-  });
-
+  sheetName = 'MEAL Export',
+  columnsSchema?: DatasetColumnSchema[]
+): void | Promise<void> {
   if (format === 'csv') {
+    const safeRows = rows.map((row) => {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(row)) {
+        out[k] = sanitizeSpreadsheetCell(v);
+      }
+      return out;
+    });
     const csv = Papa.unparse(safeRows);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${filenameBase}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, `${filenameBase}.csv`);
     return;
   }
 
-  const worksheet = XLSX.utils.json_to_sheet(safeRows);
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, sheetName.slice(0, 31));
-  XLSX.writeFile(workbook, `${filenameBase}.xlsx`);
+  return generateDataSheetExcelBuffer(sheetName, rows, columnsSchema)
+    .then((bytes) => {
+      const blob = new Blob([bytes as unknown as BlobPart], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      });
+      triggerBlobDownload(blob, `${filenameBase}.xlsx`);
+    })
+    .catch((err) => {
+      console.error('Excel export failed:', err);
+    });
 }
 
 function canonicalizeRowDataForDuplicateCheck(

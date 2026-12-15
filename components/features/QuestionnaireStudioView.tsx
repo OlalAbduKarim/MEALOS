@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  FeatureViewType,
+  GridRowDefinition,
+  OptionRouteAction,
+  OptionRouteRule,
   Project,
   Questionnaire,
   QuestionnaireQuestion,
@@ -10,7 +12,8 @@ import {
   SkipLogicCondition,
   SkipLogicGroup,
   SkipLogicOperator,
-  StudioFormSubmission
+  StudioFormSubmission,
+  FeatureViewType
 } from '../../types';
 import {
   DEFAULT_QUESTIONNAIRE_SETTINGS,
@@ -19,6 +22,7 @@ import {
 import { fieldOfflineSync } from '../../services/fieldOfflineDb';
 import {
   applySmartValidationDefaults,
+  getQuestionDirectory,
   sanitizeQuestionKey
 } from '../../utils/questionnaireEngine';
 import { accessControl } from '../../services/authService';
@@ -30,6 +34,8 @@ import { CollectionDashboardTab } from './CollectionDashboardTab';
 interface QuestionnaireStudioViewProps {
   activeProject: Project | null;
   initialSubTab?: 'design' | 'collect' | 'dashboard';
+  initialSelectedQuestionnaireId?: string | null;
+  onInitialQuestionnaireConsumed?: () => void;
   onNavigateView?: (view: FeatureViewType) => void;
 }
 
@@ -51,11 +57,36 @@ const QUESTION_TYPE_CATALOG: Array<{
   { type: 'date', label: 'Date', group: 'Numeric & Temporal' },
   { type: 'single_choice', label: 'Single Choice', group: 'Choices & Scales' },
   { type: 'multiple_choice', label: 'Multiple Choice', group: 'Choices & Scales' },
+  { type: 'multiple_choice_grid', label: 'Multiple Choice Grid', group: 'Choices & Scales' },
   { type: 'rating', label: 'Rating / Likert', group: 'Choices & Scales' },
   { type: 'gps', label: 'GPS Location', group: 'Media & Spatial' },
   { type: 'image', label: 'Image / Photo', group: 'Media & Spatial' },
   { type: 'audio', label: 'Audio Recording', group: 'Media & Spatial' }
 ];
+
+const GRID_COLUMN_PRESETS: Array<{ label: string; columns: string[] }> = [
+  {
+    label: '5-Point Likert',
+    columns: ['Strongly Disagree', 'Disagree', 'Neutral', 'Agree', 'Strongly Agree']
+  },
+  {
+    label: 'Yes / No / N/A',
+    columns: ['Yes', 'No', 'N/A']
+  },
+  {
+    label: 'Frequency',
+    columns: ['Never', 'Rarely', 'Sometimes', 'Often', 'Always']
+  }
+];
+
+const createDefaultGridData = (): { gridRows: GridRowDefinition[]; gridColumns: string[] } => ({
+  gridRows: [
+    { id: crypto.randomUUID(), key: 'row_1', label: 'Statement 1' },
+    { id: crypto.randomUUID(), key: 'row_2', label: 'Statement 2' },
+    { id: crypto.randomUUID(), key: 'row_3', label: 'Statement 3' }
+  ],
+  gridColumns: ['Strongly Disagree', 'Disagree', 'Neutral', 'Agree', 'Strongly Agree']
+});
 
 const SKIP_OPERATORS: Array<{ value: SkipLogicOperator; label: string; needsValue: boolean }> = [
   { value: 'equals', label: 'equals', needsValue: true },
@@ -95,9 +126,37 @@ const createBlankQuestionnaire = (projectId: string): Questionnaire => ({
   settings: { ...DEFAULT_QUESTIONNAIRE_SETTINGS }
 });
 
+interface SourceQuestionOption {
+  question: QuestionnaireQuestion;
+  displayLabel: string;
+}
+
+const getSmartSourceChoices = (sourceQ?: QuestionnaireQuestion): string[] | null => {
+  if (!sourceQ) return null;
+  if (
+    (sourceQ.type === 'single_choice' || sourceQ.type === 'multiple_choice') &&
+    sourceQ.options &&
+    sourceQ.options.length > 0
+  ) {
+    return sourceQ.options;
+  }
+  if (
+    sourceQ.type === 'multiple_choice_grid' &&
+    sourceQ.gridColumns &&
+    sourceQ.gridColumns.length > 0
+  ) {
+    return sourceQ.gridColumns;
+  }
+  if (sourceQ.type === 'rating') {
+    const maxR = Math.min(10, Math.max(3, sourceQ.ratingMax || 5));
+    return Array.from({ length: maxR }, (_, i) => String(i + 1));
+  }
+  return null;
+};
+
 const SkipLogicEditor: React.FC<{
   skipLogic?: SkipLogicGroup;
-  availableSourceQuestions: QuestionnaireQuestion[];
+  availableSourceQuestions: SourceQuestionOption[];
   onChange: (next: SkipLogicGroup) => void;
 }> = ({ skipLogic, availableSourceQuestions, onChange }) => {
   const current: SkipLogicGroup = skipLogic || {
@@ -107,7 +166,7 @@ const SkipLogicEditor: React.FC<{
   };
 
   const addCondition = () => {
-    const firstSource = availableSourceQuestions[0]?.id || '';
+    const firstSource = availableSourceQuestions[0]?.question.id || '';
     const nextCond: SkipLogicCondition = {
       id: crypto.randomUUID(),
       sourceQuestionId: firstSource,
@@ -137,7 +196,7 @@ const SkipLogicEditor: React.FC<{
                   conditions: [
                     {
                       id: crypto.randomUUID(),
-                      sourceQuestionId: availableSourceQuestions[0].id,
+                      sourceQuestionId: availableSourceQuestions[0].question.id,
                       operator: 'equals',
                       value: ''
                     }
@@ -149,12 +208,12 @@ const SkipLogicEditor: React.FC<{
             }}
             className="rounded text-primary"
           />
-          Enable Conditional Skip Logic
+          Show Only If... (Conditional Logic)
         </label>
 
         {current.enabled && (
           <div className="flex items-center gap-1.5 text-[11px] text-slate-600">
-            <span>Show when</span>
+            <span>Show this only when</span>
             <select
               value={current.matchType}
               onChange={e =>
@@ -178,8 +237,19 @@ const SkipLogicEditor: React.FC<{
           ) : (
             <>
               {current.conditions.map(cond => {
-                const sourceQ = availableSourceQuestions.find(q => q.id === cond.sourceQuestionId);
+                const sourceEntry = availableSourceQuestions.find(
+                  sq => sq.question.id === cond.sourceQuestionId
+                );
+                const sourceQ = sourceEntry?.question;
                 const opMeta = SKIP_OPERATORS.find(o => o.value === cond.operator);
+                const smartChoices = getSmartSourceChoices(sourceQ);
+                const isNumericSource =
+                  sourceQ &&
+                  (sourceQ.type === 'number' ||
+                    sourceQ.type === 'decimal' ||
+                    sourceQ.type === 'age' ||
+                    sourceQ.type === 'year');
+
                 return (
                   <div key={cond.id} className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
                     <select
@@ -188,15 +258,17 @@ const SkipLogicEditor: React.FC<{
                         onChange({
                           ...current,
                           conditions: current.conditions.map(c =>
-                            c.id === cond.id ? { ...c, sourceQuestionId: e.target.value } : c
+                            c.id === cond.id
+                              ? { ...c, sourceQuestionId: e.target.value, value: '' }
+                              : c
                           )
                         })
                       }
                       className="sm:col-span-5 px-2 py-1.5 text-xs rounded border border-slate-300 bg-white"
                     >
                       {availableSourceQuestions.map(sq => (
-                        <option key={sq.id} value={sq.id}>
-                          {sq.label || sq.key}
+                        <option key={sq.question.id} value={sq.question.id}>
+                          {sq.displayLabel}
                         </option>
                       ))}
                     </select>
@@ -223,7 +295,11 @@ const SkipLogicEditor: React.FC<{
                     </select>
 
                     {opMeta?.needsValue ? (
-                      sourceQ?.options && sourceQ.options.length > 0 && (cond.operator === 'equals' || cond.operator === 'not_equals') ? (
+                      smartChoices &&
+                      smartChoices.length > 0 &&
+                      (cond.operator === 'equals' ||
+                        cond.operator === 'not_equals' ||
+                        cond.operator === 'contains') ? (
                         <select
                           value={String(cond.value ?? '')}
                           onChange={e =>
@@ -237,7 +313,7 @@ const SkipLogicEditor: React.FC<{
                           className="sm:col-span-3 px-2 py-1.5 text-xs rounded border border-slate-300 bg-white"
                         >
                           <option value="">Select value...</option>
-                          {sourceQ.options.map(opt => (
+                          {smartChoices.map(opt => (
                             <option key={opt} value={opt}>
                               {opt}
                             </option>
@@ -245,7 +321,7 @@ const SkipLogicEditor: React.FC<{
                         </select>
                       ) : (
                         <input
-                          type="text"
+                          type={isNumericSource ? 'number' : 'text'}
                           value={String(cond.value ?? '')}
                           onChange={e =>
                             onChange({
@@ -297,13 +373,15 @@ const SkipLogicEditor: React.FC<{
 export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = ({
   activeProject,
   initialSubTab = 'design',
+  initialSelectedQuestionnaireId = null,
+  onInitialQuestionnaireConsumed,
   onNavigateView
 }) => {
   const { setIsDirty } = useUnsavedChanges();
   const canDesign = accessControl.canMutateIndicator();
 
   const [questionnaires, setQuestionnaires] = useState<Questionnaire[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialSelectedQuestionnaireId);
   const [draft, setDraft] = useState<Questionnaire | null>(null);
   const [subTab, setSubTab] = useState<StudioSubTab>(initialSubTab);
   const [previewFrame, setPreviewFrame] = useState<'mobile' | 'desktop'>('mobile');
@@ -339,10 +417,19 @@ export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = (
         if (res.success && res.data) {
           setQuestionnaires(res.data);
           await fieldOfflineSync.cacheQuestionnaires(activeProject.id, res.data);
-          if (res.data.length > 0 && (!selectedId || !res.data.some(q => q.id === selectedId))) {
-            setSelectedId(res.data[0].id);
-            setDraft(JSON.parse(JSON.stringify(res.data[0])));
-          } else if (res.data.length === 0) {
+          const preferred =
+            (initialSelectedQuestionnaireId &&
+              res.data.find(q => q.id === initialSelectedQuestionnaireId)) ||
+            (selectedId && res.data.find(q => q.id === selectedId)) ||
+            res.data[0] ||
+            null;
+          if (preferred) {
+            setSelectedId(preferred.id);
+            setDraft(JSON.parse(JSON.stringify(preferred)));
+            if (initialSelectedQuestionnaireId && preferred.id === initialSelectedQuestionnaireId) {
+              onInitialQuestionnaireConsumed?.();
+            }
+          } else {
             setSelectedId(null);
             setDraft(null);
           }
@@ -353,8 +440,12 @@ export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = (
         const cached = await fieldOfflineSync.getCachedQuestionnaires(activeProject.id);
         setQuestionnaires(cached);
         if (cached.length > 0) {
-          setSelectedId(cached[0].id);
-          setDraft(JSON.parse(JSON.stringify(cached[0])));
+          const preferred =
+            (initialSelectedQuestionnaireId &&
+              cached.find(q => q.id === initialSelectedQuestionnaireId)) ||
+            cached[0];
+          setSelectedId(preferred.id);
+          setDraft(JSON.parse(JSON.stringify(preferred)));
         }
         if (res.error) {
           setBanner({ type: 'error', text: res.error });
@@ -363,14 +454,18 @@ export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = (
         const cached = await fieldOfflineSync.getCachedQuestionnaires(activeProject.id);
         setQuestionnaires(cached);
         if (cached.length > 0 && !selectedId) {
-          setSelectedId(cached[0].id);
-          setDraft(JSON.parse(JSON.stringify(cached[0])));
+          const preferred =
+            (initialSelectedQuestionnaireId &&
+              cached.find(q => q.id === initialSelectedQuestionnaireId)) ||
+            cached[0];
+          setSelectedId(preferred.id);
+          setDraft(JSON.parse(JSON.stringify(preferred)));
         }
       }
     } finally {
       setIsLoadingList(false);
     }
-  }, [activeProject?.id]);
+  }, [activeProject?.id, initialSelectedQuestionnaireId, onInitialQuestionnaireConsumed]);
 
   useEffect(() => {
     loadQuestionnaires();
@@ -501,6 +596,11 @@ export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = (
     [draft?.schema.sections]
   );
 
+  const questionDirectory = useMemo(
+    () => (draft?.schema ? getQuestionDirectory(draft.schema) : []),
+    [draft?.schema]
+  );
+
   const addSection = () => {
     updateDraft(prev => ({
       ...prev,
@@ -551,6 +651,7 @@ export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = (
 
   const addQuestionToSection = (sectionId: string, type: QuestionnaireQuestionType) => {
     const typeLabel = QUESTION_TYPE_CATALOG.find(c => c.type === type)?.label || 'Question';
+    const gridDefaults = type === 'multiple_choice_grid' ? createDefaultGridData() : undefined;
     const baseQ: QuestionnaireQuestion = {
       id: crypto.randomUUID(),
       key: sanitizeQuestionKey(typeLabel, allExistingKeys),
@@ -562,6 +663,11 @@ export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = (
           ? ['Option 1', 'Option 2']
           : undefined,
       displayVariant: type === 'single_choice' ? 'radio' : undefined,
+      gridRows: gridDefaults?.gridRows,
+      gridColumns: gridDefaults?.gridColumns,
+      allowMultiplePerRow: type === 'multiple_choice_grid' ? false : undefined,
+      requireResponsePerRow: type === 'multiple_choice_grid' ? false : undefined,
+      limitOneResponsePerColumn: type === 'multiple_choice_grid' ? false : undefined,
       ratingMax: type === 'rating' ? 5 : undefined
     };
     baseQ.validation = applySmartValidationDefaults(baseQ, true);
@@ -952,9 +1058,12 @@ export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = (
 
             {/* Sections & Questions */}
             {draft.schema.sections.map((section, secIdx) => {
-              const priorQuestions = draft.schema.sections
-                .slice(0, secIdx)
-                .flatMap(s => s.questions);
+              const priorQuestionEntries: SourceQuestionOption[] = questionDirectory
+                .filter(entry => entry.sectionIndex < secIdx)
+                .map(entry => ({
+                  question: entry.question,
+                  displayLabel: entry.displayLabel
+                }));
 
               return (
                 <div key={section.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -1014,7 +1123,7 @@ export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = (
                     {secIdx > 0 && (
                       <SkipLogicEditor
                         skipLogic={section.skipLogic}
-                        availableSourceQuestions={priorQuestions}
+                        availableSourceQuestions={priorQuestionEntries}
                         onChange={nextSkip => updateSection(section.id, { skipLogic: nextSkip })}
                       />
                     )}
@@ -1029,10 +1138,14 @@ export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = (
                     ) : (
                       section.questions.map((q, qIdx) => {
                         const isExpanded = expandedQuestionId === q.id;
-                        const priorQuestionsForQ = [
-                          ...priorQuestions,
-                          ...section.questions.slice(0, qIdx)
-                        ];
+                        const dirItem = questionDirectory.find(entry => entry.question.id === q.id);
+                        const globalNumber = dirItem?.questionNumber ?? qIdx + 1;
+                        const priorQuestionsForQ: SourceQuestionOption[] = questionDirectory
+                          .filter(entry => entry.questionNumber < globalNumber)
+                          .map(entry => ({
+                            question: entry.question,
+                            displayLabel: entry.displayLabel
+                          }));
                         const dateCandidates = allQuestionsFlat.filter(
                           cand => cand.id !== q.id && cand.type === 'date'
                         );
@@ -1063,7 +1176,7 @@ export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = (
                                   ⋮⋮
                                 </span>
                                 <span className="text-xs font-bold text-slate-400 tabular-nums">
-                                  Q{qIdx + 1}
+                                  Q{globalNumber}
                                 </span>
                                 <span className="text-sm font-semibold text-slate-900 truncate">
                                   {q.label || 'Untitled Question'}
@@ -1084,6 +1197,11 @@ export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = (
                                 {q.skipLogic?.enabled && (
                                   <span className="text-[11px] font-medium text-sky-700">
                                     · Conditional
+                                  </span>
+                                )}
+                                {q.type === 'single_choice' && q.enableOptionRouting && (
+                                  <span className="text-[11px] font-medium text-indigo-700">
+                                    · Answer Routing
                                   </span>
                                 )}
                               </div>
@@ -1169,6 +1287,13 @@ export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = (
                                           (!q.options || q.options.length === 0)
                                         ) {
                                           patch.options = ['Option 1', 'Option 2'];
+                                        }
+                                        if (nextType === 'multiple_choice_grid') {
+                                          if (!q.gridRows || q.gridRows.length === 0 || !q.gridColumns || q.gridColumns.length === 0) {
+                                            const defaults = createDefaultGridData();
+                                            if (!q.gridRows || q.gridRows.length === 0) patch.gridRows = defaults.gridRows;
+                                            if (!q.gridColumns || q.gridColumns.length === 0) patch.gridColumns = defaults.gridColumns;
+                                          }
                                         }
                                         if (nextType === 'rating' && !q.ratingMax) {
                                           patch.ratingMax = 5;
@@ -1265,37 +1390,141 @@ export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = (
                                   )}
                                 </div>
 
-                                {/* Choices Editor */}
+                                {/* Choices Editor + Option-Based Routing */}
                                 {(q.type === 'single_choice' || q.type === 'multiple_choice') && (
-                                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
-                                    <div className="text-[11px] font-semibold text-slate-700">
-                                      Answer Choices
-                                    </div>
-                                    {(q.options || []).map((opt, optIdx) => (
-                                      <div key={optIdx} className="flex items-center gap-2">
-                                        <input
-                                          type="text"
-                                          value={opt}
-                                          onChange={e => {
-                                            const nextOpts = [...(q.options || [])];
-                                            nextOpts[optIdx] = e.target.value;
-                                            updateQuestion(section.id, q.id, { options: nextOpts });
-                                          }}
-                                          className="flex-1 px-2.5 py-1 text-xs rounded border border-slate-300 bg-white"
-                                        />
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            updateQuestion(section.id, q.id, {
-                                              options: (q.options || []).filter((_, i) => i !== optIdx)
-                                            })
-                                          }
-                                          className="text-xs text-rose-600 px-2 py-1 cursor-pointer"
-                                        >
-                                          &times;
-                                        </button>
+                                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="text-[11px] font-semibold text-slate-700">
+                                        Answer Choices
                                       </div>
-                                    ))}
+                                      {q.type === 'single_choice' && (
+                                        <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={Boolean(q.enableOptionRouting)}
+                                            onChange={e =>
+                                              updateQuestion(section.id, q.id, {
+                                                enableOptionRouting: e.target.checked
+                                              })
+                                            }
+                                            className="rounded text-primary"
+                                          />
+                                          Go to section / end form based on answer
+                                        </label>
+                                      )}
+                                    </div>
+
+                                    {(q.options || []).map((opt, optIdx) => {
+                                      const routeRule: OptionRouteRule =
+                                        q.optionRouting?.[opt] || { action: 'next' };
+                                      const selectVal =
+                                        routeRule.action === 'end_early'
+                                          ? 'end_early'
+                                          : routeRule.action === 'section' && routeRule.targetId
+                                            ? `section:${routeRule.targetId}`
+                                            : routeRule.action === 'question' && routeRule.targetId
+                                              ? `question:${routeRule.targetId}`
+                                              : 'next';
+
+                                      return (
+                                        <div key={optIdx} className="flex flex-wrap items-center gap-2">
+                                          <input
+                                            type="text"
+                                            value={opt}
+                                            onChange={e => {
+                                              const prevOpt = opt;
+                                              const nextVal = e.target.value;
+                                              const nextOpts = [...(q.options || [])];
+                                              nextOpts[optIdx] = nextVal;
+                                              const nextRouting = { ...(q.optionRouting || {}) };
+                                              if (prevOpt !== nextVal && nextRouting[prevOpt]) {
+                                                nextRouting[nextVal] = nextRouting[prevOpt];
+                                                delete nextRouting[prevOpt];
+                                              }
+                                              updateQuestion(section.id, q.id, {
+                                                options: nextOpts,
+                                                optionRouting: nextRouting
+                                              });
+                                            }}
+                                            className="flex-1 min-w-[140px] px-2.5 py-1 text-xs rounded border border-slate-300 bg-white"
+                                          />
+
+                                          {q.type === 'single_choice' && q.enableOptionRouting && (
+                                            <select
+                                              aria-label={`Routing for ${opt}`}
+                                              value={selectVal}
+                                              onChange={e => {
+                                                const raw = e.target.value;
+                                                let rule: OptionRouteRule = { action: 'next' };
+                                                if (raw === 'end_early') {
+                                                  rule = { action: 'end_early' };
+                                                } else if (raw.startsWith('section:')) {
+                                                  rule = {
+                                                    action: 'section',
+                                                    targetId: raw.slice('section:'.length)
+                                                  };
+                                                } else if (raw.startsWith('question:')) {
+                                                  rule = {
+                                                    action: 'question',
+                                                    targetId: raw.slice('question:'.length)
+                                                  };
+                                                }
+                                                updateQuestion(section.id, q.id, {
+                                                  optionRouting: {
+                                                    ...(q.optionRouting || {}),
+                                                    [opt]: rule
+                                                  }
+                                                });
+                                              }}
+                                              className="w-full sm:w-64 px-2 py-1 text-xs rounded border border-slate-300 bg-white text-slate-700"
+                                            >
+                                              <option value="next">Continue to next question/section</option>
+                                              <option value="end_early">End Interview &amp; Submit Early</option>
+                                              {draft.schema.sections.filter(s => s.id !== section.id).length > 0 && (
+                                                <optgroup label="Jump to Section">
+                                                  {draft.schema.sections.map((s, sIdx) =>
+                                                    s.id === section.id ? null : (
+                                                      <option key={s.id} value={`section:${s.id}`}>
+                                                        Jump to Section: S{sIdx + 1} - {s.title}
+                                                      </option>
+                                                    )
+                                                  )}
+                                                </optgroup>
+                                              )}
+                                              {questionDirectory.filter(entry => entry.question.id !== q.id).length > 0 && (
+                                                <optgroup label="Jump to Question">
+                                                  {questionDirectory
+                                                    .filter(entry => entry.question.id !== q.id)
+                                                    .map(entry => (
+                                                      <option
+                                                        key={entry.question.id}
+                                                        value={`question:${entry.question.id}`}
+                                                      >
+                                                        Jump to Question: {entry.displayLabel}
+                                                      </option>
+                                                    ))}
+                                                </optgroup>
+                                              )}
+                                            </select>
+                                          )}
+
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const nextRouting = { ...(q.optionRouting || {}) };
+                                              delete nextRouting[opt];
+                                              updateQuestion(section.id, q.id, {
+                                                options: (q.options || []).filter((_, i) => i !== optIdx),
+                                                optionRouting: nextRouting
+                                              });
+                                            }}
+                                            className="text-xs text-rose-600 px-2 py-1 cursor-pointer"
+                                          >
+                                            &times;
+                                          </button>
+                                        </div>
+                                      );
+                                    })}
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -1310,6 +1539,264 @@ export const QuestionnaireStudioView: React.FC<QuestionnaireStudioViewProps> = (
                                     >
                                       + Add Choice
                                     </button>
+                                  </div>
+                                )}
+
+                                {/* Multiple Choice Grid Editor */}
+                                {q.type === 'multiple_choice_grid' && (
+                                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="text-[11px] font-semibold text-slate-700">
+                                        Multiple Choice Grid Matrix
+                                      </div>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="text-[10px] text-slate-500 uppercase tracking-wider">
+                                          Quick Column Presets:
+                                        </span>
+                                        {GRID_COLUMN_PRESETS.map(preset => (
+                                          <button
+                                            key={preset.label}
+                                            type="button"
+                                            onClick={() =>
+                                              updateQuestion(section.id, q.id, {
+                                                gridColumns: [...preset.columns]
+                                              })
+                                            }
+                                            className="px-2 py-0.5 rounded border border-slate-300 bg-white hover:border-primary hover:text-primary text-[11px] font-medium text-slate-700 cursor-pointer"
+                                          >
+                                            {preset.label}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                      {/* Grid Rows */}
+                                      <div className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-2">
+                                        <div className="text-[11px] font-semibold text-slate-700">
+                                          Rows (Items / Statements)
+                                        </div>
+                                        {(q.gridRows || []).map((row, rIdx) => (
+                                          <div key={row.id} className="flex items-center gap-1.5">
+                                            <span className="text-[10px] font-bold text-slate-400 tabular-nums w-5">
+                                              R{rIdx + 1}
+                                            </span>
+                                            <input
+                                              type="text"
+                                              value={row.label}
+                                              onChange={e => {
+                                                const nextLabel = e.target.value;
+                                                const nextRows = [...(q.gridRows || [])];
+                                                nextRows[rIdx] = {
+                                                  ...row,
+                                                  label: nextLabel,
+                                                  key: sanitizeQuestionKey(
+                                                    nextLabel || `row_${rIdx + 1}`,
+                                                    nextRows
+                                                      .filter((_, idx) => idx !== rIdx)
+                                                      .map(r => r.key)
+                                                  )
+                                                };
+                                                updateQuestion(section.id, q.id, { gridRows: nextRows });
+                                              }}
+                                              className="flex-1 px-2 py-1 text-xs rounded border border-slate-300 bg-white"
+                                            />
+                                            <button
+                                              type="button"
+                                              disabled={rIdx === 0}
+                                              onClick={() => {
+                                                const nextRows = [...(q.gridRows || [])];
+                                                [nextRows[rIdx], nextRows[rIdx - 1]] = [
+                                                  nextRows[rIdx - 1],
+                                                  nextRows[rIdx]
+                                                ];
+                                                updateQuestion(section.id, q.id, { gridRows: nextRows });
+                                              }}
+                                              className="px-1.5 py-0.5 text-[11px] rounded border border-slate-200 disabled:opacity-35 cursor-pointer"
+                                              title="Move row up"
+                                            >
+                                              ↑
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={rIdx === (q.gridRows?.length || 0) - 1}
+                                              onClick={() => {
+                                                const nextRows = [...(q.gridRows || [])];
+                                                [nextRows[rIdx], nextRows[rIdx + 1]] = [
+                                                  nextRows[rIdx + 1],
+                                                  nextRows[rIdx]
+                                                ];
+                                                updateQuestion(section.id, q.id, { gridRows: nextRows });
+                                              }}
+                                              className="px-1.5 py-0.5 text-[11px] rounded border border-slate-200 disabled:opacity-35 cursor-pointer"
+                                              title="Move row down"
+                                            >
+                                              ↓
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                updateQuestion(section.id, q.id, {
+                                                  gridRows: (q.gridRows || []).filter((_, i) => i !== rIdx)
+                                                })
+                                              }
+                                              className="text-xs text-rose-600 px-1.5 py-0.5 cursor-pointer"
+                                            >
+                                              &times;
+                                            </button>
+                                          </div>
+                                        ))}
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const currentRows = q.gridRows || [];
+                                            const nextNum = currentRows.length + 1;
+                                            const nextLabel = `Statement ${nextNum}`;
+                                            updateQuestion(section.id, q.id, {
+                                              gridRows: [
+                                                ...currentRows,
+                                                {
+                                                  id: crypto.randomUUID(),
+                                                  key: sanitizeQuestionKey(
+                                                    nextLabel,
+                                                    currentRows.map(r => r.key)
+                                                  ),
+                                                  label: nextLabel
+                                                }
+                                              ]
+                                            });
+                                          }}
+                                          className="text-xs font-semibold text-primary hover:underline cursor-pointer"
+                                        >
+                                          + Add Row
+                                        </button>
+                                      </div>
+
+                                      {/* Grid Columns */}
+                                      <div className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-2">
+                                        <div className="text-[11px] font-semibold text-slate-700">
+                                          Columns (Response Choices)
+                                        </div>
+                                        {(q.gridColumns || []).map((colLabel, cIdx) => (
+                                          <div key={cIdx} className="flex items-center gap-1.5">
+                                            <span className="text-[10px] font-bold text-slate-400 tabular-nums w-5">
+                                              C{cIdx + 1}
+                                            </span>
+                                            <input
+                                              type="text"
+                                              value={colLabel}
+                                              onChange={e => {
+                                                const nextCols = [...(q.gridColumns || [])];
+                                                nextCols[cIdx] = e.target.value;
+                                                updateQuestion(section.id, q.id, { gridColumns: nextCols });
+                                              }}
+                                              className="flex-1 px-2 py-1 text-xs rounded border border-slate-300 bg-white"
+                                            />
+                                            <button
+                                              type="button"
+                                              disabled={cIdx === 0}
+                                              onClick={() => {
+                                                const nextCols = [...(q.gridColumns || [])];
+                                                [nextCols[cIdx], nextCols[cIdx - 1]] = [
+                                                  nextCols[cIdx - 1],
+                                                  nextCols[cIdx]
+                                                ];
+                                                updateQuestion(section.id, q.id, { gridColumns: nextCols });
+                                              }}
+                                              className="px-1.5 py-0.5 text-[11px] rounded border border-slate-200 disabled:opacity-35 cursor-pointer"
+                                              title="Move column left"
+                                            >
+                                              ↑
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={cIdx === (q.gridColumns?.length || 0) - 1}
+                                              onClick={() => {
+                                                const nextCols = [...(q.gridColumns || [])];
+                                                [nextCols[cIdx], nextCols[cIdx + 1]] = [
+                                                  nextCols[cIdx + 1],
+                                                  nextCols[cIdx]
+                                                ];
+                                                updateQuestion(section.id, q.id, { gridColumns: nextCols });
+                                              }}
+                                              className="px-1.5 py-0.5 text-[11px] rounded border border-slate-200 disabled:opacity-35 cursor-pointer"
+                                              title="Move column right"
+                                            >
+                                              ↓
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                updateQuestion(section.id, q.id, {
+                                                  gridColumns: (q.gridColumns || []).filter(
+                                                    (_, i) => i !== cIdx
+                                                  )
+                                                })
+                                              }
+                                              className="text-xs text-rose-600 px-1.5 py-0.5 cursor-pointer"
+                                            >
+                                              &times;
+                                            </button>
+                                          </div>
+                                        ))}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateQuestion(section.id, q.id, {
+                                              gridColumns: [
+                                                ...(q.gridColumns || []),
+                                                `Choice ${(q.gridColumns?.length || 0) + 1}`
+                                              ]
+                                            })
+                                          }
+                                          className="text-xs font-semibold text-primary hover:underline cursor-pointer"
+                                        >
+                                          + Add Column
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-slate-700">
+                                      <label className="flex items-center gap-2 cursor-pointer font-medium">
+                                        <input
+                                          type="checkbox"
+                                          checked={Boolean(q.allowMultiplePerRow)}
+                                          onChange={e =>
+                                            updateQuestion(section.id, q.id, {
+                                              allowMultiplePerRow: e.target.checked
+                                            })
+                                          }
+                                          className="rounded text-primary"
+                                        />
+                                        Allow multiple selections per row (Checkbox Grid)
+                                      </label>
+                                      <label className="flex items-center gap-2 cursor-pointer font-medium">
+                                        <input
+                                          type="checkbox"
+                                          checked={Boolean(q.requireResponsePerRow)}
+                                          onChange={e =>
+                                            updateQuestion(section.id, q.id, {
+                                              requireResponsePerRow: e.target.checked
+                                            })
+                                          }
+                                          className="rounded text-primary"
+                                        />
+                                        Require a response in each row
+                                      </label>
+                                      <label className="flex items-center gap-2 cursor-pointer font-medium">
+                                        <input
+                                          type="checkbox"
+                                          checked={Boolean(q.limitOneResponsePerColumn)}
+                                          onChange={e =>
+                                            updateQuestion(section.id, q.id, {
+                                              limitOneResponsePerColumn: e.target.checked
+                                            })
+                                          }
+                                          className="rounded text-primary"
+                                        />
+                                        Limit to one response per column
+                                      </label>
+                                    </div>
                                   </div>
                                 )}
 

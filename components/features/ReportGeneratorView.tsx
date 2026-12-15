@@ -10,11 +10,15 @@ import { exportRowsToSpreadsheet } from '../../utils/datasetAnalytics';
 import { recordDocumentVersion } from '../../services/versionService';
 import DocumentVersionHistoryDrawer from '../ui/DocumentVersionHistoryDrawer';
 
+import type { ReportTemplatePreset } from './ReportTemplatesView';
+
 interface ReportGeneratorViewProps {
   activeProject: Project | null;
   projectIndicators: Indicator[];
   allDataPoints: DataPoint[];
   successStories?: SuccessStory[];
+  initialTemplatePreset?: ReportTemplatePreset | null;
+  onTemplatePresetConsumed?: () => void;
   onOpenPdfStudio?: () => void;
 }
 
@@ -22,6 +26,8 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
   activeProject,
   projectIndicators = [],
   allDataPoints = [],
+  initialTemplatePreset = null,
+  onTemplatePresetConsumed,
   onOpenPdfStudio
 }) => {
   const [reports, setReports] = useState<MealReport[]>([]);
@@ -42,6 +48,17 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
 
   const canPublish = accessControl.canPublishReport();
 
+  useEffect(() => {
+    if (!initialTemplatePreset || !activeProject) return;
+    setRepTitle(`${initialTemplatePreset.name} — ${activeProject.name}`);
+    setRepType(initialTemplatePreset.reportType);
+    setPeriodStr(initialTemplatePreset.defaultPeriod);
+    setConfidentialityLabel(initialTemplatePreset.confidentialityLabel);
+    setExecSummary(initialTemplatePreset.summaryTemplate);
+    setIsGenerating(true);
+    onTemplatePresetConsumed?.();
+  }, [initialTemplatePreset, activeProject, onTemplatePresetConsumed]);
+
   const loadReports = useCallback(async () => {
     if (!activeProject?.id) {
       setReports([]);
@@ -55,7 +72,9 @@ export const ReportGeneratorView: React.FC<ReportGeneratorViewProps> = ({
       if (!res.success) {
         setError(res.error || 'Failed to retrieve MEAL reports from Supabase.');
       } else {
-        const list = res.data || [];
+        const list = (res.data || []).filter(
+          r => (r.reportType as string) !== 'template' && !r.id.startsWith('rtpl_')
+        );
         setReports(list);
         setActiveReport(prev => (prev && list.find(r => r.id === prev.id)) || list[0] || null);
       }

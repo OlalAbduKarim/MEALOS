@@ -1,4 +1,5 @@
 import {
+  OptionRouteAction,
   Questionnaire,
   QuestionnaireQuestion,
   QuestionnaireSchema,
@@ -20,6 +21,38 @@ export interface SubmissionValidationSummary {
   valid: boolean;
   errorsByQuestionId: Record<string, string[]>;
   warningsByQuestionId: Record<string, string[]>;
+}
+
+export interface GridValidationDetails {
+  missingRowIds: string[];
+  duplicateColumns: string[];
+  errors: string[];
+}
+
+export interface EarlyTerminationInfo {
+  triggered: boolean;
+  sectionIndex: number;
+  sectionId: string;
+  questionId: string;
+  questionLabel: string;
+  option: string;
+  reason: string;
+}
+
+export interface QuestionnaireFlowState {
+  visibleSectionIds: Set<string>;
+  visibleSections: QuestionnaireSection[];
+  visibleQuestionIds: Set<string>;
+  visibleQuestions: QuestionnaireQuestion[];
+  visibleQuestionsBySectionId: Map<string, QuestionnaireQuestion[]>;
+  earlyTermination: EarlyTerminationInfo | null;
+}
+
+export interface SectionNavigationResolution {
+  action: OptionRouteAction;
+  nextSectionIndex: number | null;
+  targetQuestionId?: string;
+  terminationReason?: string;
 }
 
 const EMAIL_REGEX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
@@ -105,6 +138,13 @@ export const applySmartValidationDefaults = (
   return current;
 };
 
+const isGridRowValuePresent = (val: unknown): boolean => {
+  if (val === null || val === undefined) return false;
+  if (Array.isArray(val)) return val.some(item => String(item ?? '').trim().length > 0);
+  if (typeof val === 'string') return val.trim().length > 0;
+  return true;
+};
+
 export const isAnswerPresent = (value: unknown): boolean => {
   if (value === null || value === undefined) return false;
   if (typeof value === 'string') return value.trim().length > 0;
@@ -116,9 +156,37 @@ export const isAnswerPresent = (value: unknown): boolean => {
     if ('lat' in obj && 'lng' in obj) {
       return typeof obj.lat === 'number' && typeof obj.lng === 'number';
     }
-    return Object.keys(obj).length > 0;
+    return Object.values(obj).some(isGridRowValuePresent);
   }
   return false;
+};
+
+const flattenAnswerTokens = (rawAnswer: unknown): string[] => {
+  if (rawAnswer === null || rawAnswer === undefined) return [];
+  if (Array.isArray(rawAnswer)) {
+    return rawAnswer.map(v => String(v ?? '').trim()).filter(Boolean);
+  }
+  if (typeof rawAnswer === 'object') {
+    const obj = rawAnswer as Record<string, unknown>;
+    if ('lat' in obj && 'lng' in obj) {
+      return [`${obj.lat}, ${obj.lng}`];
+    }
+    const tokens: string[] = [];
+    for (const val of Object.values(obj)) {
+      if (Array.isArray(val)) {
+        val.forEach(item => {
+          const s = String(item ?? '').trim();
+          if (s) tokens.push(s);
+        });
+      } else {
+        const s = String(val ?? '').trim();
+        if (s) tokens.push(s);
+      }
+    }
+    return tokens;
+  }
+  const s = String(rawAnswer).trim();
+  return s ? [s] : [];
 };
 
 const evaluateCondition = (
@@ -135,24 +203,26 @@ const evaluateCondition = (
       return !answered;
     case 'equals': {
       if (!answered) return false;
-      if (Array.isArray(rawAnswer)) {
-        return rawAnswer.map(v => String(v).toLowerCase()).includes(String(condition.value ?? '').toLowerCase());
+      const target = String(condition.value ?? '').trim().toLowerCase();
+      if (Array.isArray(rawAnswer) || (typeof rawAnswer === 'object' && rawAnswer !== null && !('lat' in rawAnswer))) {
+        return flattenAnswerTokens(rawAnswer).some(t => t.toLowerCase() === target);
       }
-      return String(rawAnswer).trim().toLowerCase() === String(condition.value ?? '').trim().toLowerCase();
+      return String(rawAnswer).trim().toLowerCase() === target;
     }
     case 'not_equals': {
       if (!answered) return true;
-      if (Array.isArray(rawAnswer)) {
-        return !rawAnswer.map(v => String(v).toLowerCase()).includes(String(condition.value ?? '').toLowerCase());
+      const target = String(condition.value ?? '').trim().toLowerCase();
+      if (Array.isArray(rawAnswer) || (typeof rawAnswer === 'object' && rawAnswer !== null && !('lat' in rawAnswer))) {
+        return !flattenAnswerTokens(rawAnswer).some(t => t.toLowerCase() === target);
       }
-      return String(rawAnswer).trim().toLowerCase() !== String(condition.value ?? '').trim().toLowerCase();
+      return String(rawAnswer).trim().toLowerCase() !== target;
     }
     case 'contains': {
       if (!answered) return false;
       const needle = String(condition.value ?? '').trim().toLowerCase();
       if (!needle) return true;
-      if (Array.isArray(rawAnswer)) {
-        return rawAnswer.some(item => String(item).toLowerCase().includes(needle));
+      if (Array.isArray(rawAnswer) || (typeof rawAnswer === 'object' && rawAnswer !== null && !('lat' in rawAnswer))) {
+        return flattenAnswerTokens(rawAnswer).some(item => item.toLowerCase().includes(needle));
       }
       return String(rawAnswer).toLowerCase().includes(needle);
     }
@@ -189,42 +259,355 @@ export const evaluateSkipLogic = (
   return validConditions.every(cond => evaluateCondition(cond, answers));
 };
 
+/**
+ * Builds human-readable question numbering (Q1, Q2, ...) for Builder dropdowns.
+ */
+export const getQuestionDirectory = (
+  schema: QuestionnaireSchema
+): Array<{
+  question: QuestionnaireQuestion;
+  sectionIndex: number;
+  sectionId: string;
+  sectionTitle: string;
+  questionNumber: number;
+  displayLabel: string;
+}> => {
+  const items: Array<{
+    question: QuestionnaireQuestion;
+    sectionIndex: number;
+    sectionId: string;
+    sectionTitle: string;
+    questionNumber: number;
+    displayLabel: string;
+  }> = [];
+  let qCounter = 0;
+  (schema?.sections || []).forEach((sec, secIdx) => {
+    (sec.questions || []).forEach(q => {
+      qCounter += 1;
+      items.push({
+        question: q,
+        sectionIndex: secIdx,
+        sectionId: sec.id,
+        sectionTitle: sec.title || `Section ${secIdx + 1}`,
+        questionNumber: qCounter,
+        displayLabel: `Q${qCounter} - ${q.label || q.key || 'Untitled Question'}`
+      });
+    });
+  });
+  return items;
+};
+
+const findQuestionPosition = (
+  schema: QuestionnaireSchema,
+  questionId: string
+): { sectionIndex: number; questionIndex: number } | null => {
+  const sections = schema?.sections || [];
+  for (let sIdx = 0; sIdx < sections.length; sIdx++) {
+    const qs = sections[sIdx].questions || [];
+    for (let qIdx = 0; qIdx < qs.length; qIdx++) {
+      if (qs[qIdx].id === questionId) {
+        return { sectionIndex: sIdx, questionIndex: qIdx };
+      }
+    }
+  }
+  return null;
+};
+
+/**
+ * Evaluates full dynamic questionnaire path from start to end given current answers,
+ * honoring both section/question "Show Only If" skip logic and Google-Forms-style
+ * single-choice option routing ("Jump to Section", "Jump to Question", "End Interview & Submit Early").
+ */
+export const computeQuestionnaireFlow = (
+  schema: QuestionnaireSchema,
+  answers: Record<string, any>
+): QuestionnaireFlowState => {
+  const sections = schema?.sections || [];
+  const visibleSectionIds = new Set<string>();
+  const visibleSections: QuestionnaireSection[] = [];
+  const visibleQuestionIds = new Set<string>();
+  const visibleQuestions: QuestionnaireQuestion[] = [];
+  const visibleQuestionsBySectionId = new Map<string, QuestionnaireQuestion[]>();
+  let earlyTermination: EarlyTerminationInfo | null = null;
+
+  const visitedSectionIndices = new Set<number>();
+  let secIdx = 0;
+  let entryQuestionId: string | null = null;
+
+  while (secIdx >= 0 && secIdx < sections.length) {
+    if (visitedSectionIndices.has(secIdx)) break;
+    visitedSectionIndices.add(secIdx);
+
+    const section = sections[secIdx];
+    if (!evaluateSkipLogic(section.skipLogic, answers)) {
+      secIdx += 1;
+      entryQuestionId = null;
+      continue;
+    }
+
+    visibleSectionIds.add(section.id);
+    visibleSections.push(section);
+
+    const secQuestions = section.questions || [];
+    const secVisibleList: QuestionnaireQuestion[] = [];
+
+    let startQIdx = 0;
+    if (entryQuestionId) {
+      const targetIdx = secQuestions.findIndex(q => q.id === entryQuestionId);
+      if (targetIdx >= 0) startQIdx = targetIdx;
+      entryQuestionId = null;
+    }
+
+    let nextSecOverride: number | null = null;
+    let shouldEndEarly = false;
+
+    let qIdx = startQIdx;
+    while (qIdx < secQuestions.length) {
+      const q = secQuestions[qIdx];
+      if (!evaluateSkipLogic(q.skipLogic, answers)) {
+        qIdx += 1;
+        continue;
+      }
+
+      visibleQuestionIds.add(q.id);
+      visibleQuestions.push(q);
+      secVisibleList.push(q);
+
+      if (q.type === 'single_choice' && q.enableOptionRouting && q.optionRouting) {
+        const selectedOpt = answers?.[q.id];
+        if (typeof selectedOpt === 'string' && selectedOpt.trim().length > 0) {
+          const rule = q.optionRouting[selectedOpt];
+          if (rule && rule.action === 'end_early') {
+            earlyTermination = {
+              triggered: true,
+              sectionIndex: secIdx,
+              sectionId: section.id,
+              questionId: q.id,
+              questionLabel: q.label || q.key || 'Question',
+              option: selectedOpt,
+              reason: `${q.label || q.key}: ${selectedOpt}`
+            };
+            shouldEndEarly = true;
+            break;
+          }
+          if (rule && rule.action === 'section' && rule.targetId) {
+            const targetSecIdx = sections.findIndex(s => s.id === rule.targetId);
+            if (targetSecIdx >= 0 && targetSecIdx !== secIdx) {
+              nextSecOverride = targetSecIdx;
+              break;
+            }
+          }
+          if (rule && rule.action === 'question' && rule.targetId) {
+            const pos = findQuestionPosition(schema, rule.targetId);
+            if (pos) {
+              if (pos.sectionIndex === secIdx && pos.questionIndex > qIdx) {
+                qIdx = pos.questionIndex;
+                continue;
+              }
+              if (pos.sectionIndex !== secIdx) {
+                nextSecOverride = pos.sectionIndex;
+                entryQuestionId = rule.targetId;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      qIdx += 1;
+    }
+
+    visibleQuestionsBySectionId.set(section.id, secVisibleList);
+
+    if (shouldEndEarly) {
+      break;
+    }
+
+    if (nextSecOverride !== null) {
+      secIdx = nextSecOverride;
+    } else {
+      secIdx += 1;
+    }
+  }
+
+  return {
+    visibleSectionIds,
+    visibleSections,
+    visibleQuestionIds,
+    visibleQuestions,
+    visibleQuestionsBySectionId,
+    earlyTermination
+  };
+};
+
+/**
+ * Resolves the immediate navigation step when the enumerator clicks "Next" / "Continue"
+ * from the active section index (in full `schema.sections` coordinates).
+ */
+export const resolveSectionNavigationAction = (
+  schema: QuestionnaireSchema,
+  currentSectionIndex: number,
+  answers: Record<string, any>,
+  entryQuestionId?: string | null
+): SectionNavigationResolution => {
+  const sections = schema?.sections || [];
+  const section = sections[currentSectionIndex];
+  if (!section) {
+    return { action: 'next', nextSectionIndex: null };
+  }
+
+  const secQuestions = section.questions || [];
+  let startQIdx = 0;
+  if (entryQuestionId) {
+    const foundIdx = secQuestions.findIndex(q => q.id === entryQuestionId);
+    if (foundIdx >= 0) startQIdx = foundIdx;
+  }
+
+  let qIdx = startQIdx;
+  while (qIdx < secQuestions.length) {
+    const q = secQuestions[qIdx];
+    if (!evaluateSkipLogic(q.skipLogic, answers)) {
+      qIdx += 1;
+      continue;
+    }
+
+    if (q.type === 'single_choice' && q.enableOptionRouting && q.optionRouting) {
+      const selectedOpt = answers?.[q.id];
+      if (typeof selectedOpt === 'string' && selectedOpt.trim().length > 0) {
+        const rule = q.optionRouting[selectedOpt];
+        if (rule?.action === 'end_early') {
+          return {
+            action: 'end_early',
+            nextSectionIndex: null,
+            terminationReason: `${q.label || q.key}: ${selectedOpt}`
+          };
+        }
+        if (rule?.action === 'section' && rule.targetId) {
+          const targetIdx = sections.findIndex(s => s.id === rule.targetId);
+          if (targetIdx >= 0 && targetIdx !== currentSectionIndex) {
+            // If target section itself has skipLogic that hides it, advance cleanly
+            let resolvedIdx = targetIdx;
+            while (
+              resolvedIdx < sections.length &&
+              !evaluateSkipLogic(sections[resolvedIdx].skipLogic, answers)
+            ) {
+              resolvedIdx += 1;
+            }
+            return {
+              action: 'section',
+              nextSectionIndex: resolvedIdx < sections.length ? resolvedIdx : null
+            };
+          }
+        }
+        if (rule?.action === 'question' && rule.targetId) {
+          const pos = findQuestionPosition(schema, rule.targetId);
+          if (pos) {
+            if (pos.sectionIndex === currentSectionIndex && pos.questionIndex > qIdx) {
+              qIdx = pos.questionIndex;
+              continue;
+            }
+            if (pos.sectionIndex !== currentSectionIndex) {
+              return {
+                action: 'question',
+                nextSectionIndex: pos.sectionIndex,
+                targetQuestionId: rule.targetId
+              };
+            }
+          }
+        }
+      }
+    }
+
+    qIdx += 1;
+  }
+
+  // Default progression: advance to the next visible section
+  for (let i = currentSectionIndex + 1; i < sections.length; i++) {
+    if (evaluateSkipLogic(sections[i].skipLogic, answers)) {
+      return { action: 'next', nextSectionIndex: i };
+    }
+  }
+
+  return { action: 'next', nextSectionIndex: null };
+};
+
 export const getVisibleSections = (
   schema: QuestionnaireSchema,
   answers: Record<string, any>
 ): QuestionnaireSection[] => {
-  return (schema?.sections || []).filter(sec => evaluateSkipLogic(sec.skipLogic, answers));
+  return computeQuestionnaireFlow(schema, answers).visibleSections;
 };
 
 export const getVisibleQuestionsForSection = (
   section: QuestionnaireSection,
-  answers: Record<string, any>
+  answers: Record<string, any>,
+  schema?: QuestionnaireSchema,
+  entryQuestionId?: string | null
 ): QuestionnaireQuestion[] => {
   if (!evaluateSkipLogic(section.skipLogic, answers)) return [];
-  return (section.questions || []).filter(q => evaluateSkipLogic(q.skipLogic, answers));
+  if (schema && !entryQuestionId) {
+    const flow = computeQuestionnaireFlow(schema, answers);
+    const mapped = flow.visibleQuestionsBySectionId.get(section.id);
+    if (mapped) return mapped;
+  }
+
+  const questions = section.questions || [];
+  let startQIdx = 0;
+  if (entryQuestionId) {
+    const idx = questions.findIndex(q => q.id === entryQuestionId);
+    if (idx >= 0) startQIdx = idx;
+  }
+
+  const result: QuestionnaireQuestion[] = [];
+  let qIdx = startQIdx;
+  while (qIdx < questions.length) {
+    const q = questions[qIdx];
+    if (!evaluateSkipLogic(q.skipLogic, answers)) {
+      qIdx += 1;
+      continue;
+    }
+    result.push(q);
+
+    if (q.type === 'single_choice' && q.enableOptionRouting && q.optionRouting) {
+      const selectedOpt = answers?.[q.id];
+      if (typeof selectedOpt === 'string' && selectedOpt.trim().length > 0) {
+        const rule = q.optionRouting[selectedOpt];
+        if (rule?.action === 'end_early') {
+          break;
+        }
+        if (rule?.action === 'section' && rule.targetId && rule.targetId !== section.id) {
+          break;
+        }
+        if (rule?.action === 'question' && rule.targetId) {
+          const sameIdx = questions.findIndex(item => item.id === rule.targetId);
+          if (sameIdx > qIdx) {
+            qIdx = sameIdx;
+            continue;
+          }
+          if (sameIdx < 0) {
+            break;
+          }
+        }
+      }
+    }
+
+    qIdx += 1;
+  }
+  return result;
 };
 
 export const getAllVisibleQuestions = (
   schema: QuestionnaireSchema,
   answers: Record<string, any>
 ): QuestionnaireQuestion[] => {
-  const result: QuestionnaireQuestion[] = [];
-  for (const section of schema?.sections || []) {
-    if (!evaluateSkipLogic(section.skipLogic, answers)) continue;
-    for (const q of section.questions || []) {
-      if (evaluateSkipLogic(q.skipLogic, answers)) {
-        result.push(q);
-      }
-    }
-  }
-  return result;
+  return computeQuestionnaireFlow(schema, answers).visibleQuestions;
 };
 
 export const stripHiddenAnswers = (
   schema: QuestionnaireSchema,
   answers: Record<string, any>
 ): Record<string, any> => {
-  const visibleIds = new Set(getAllVisibleQuestions(schema, answers).map(q => q.id));
+  const visibleIds = computeQuestionnaireFlow(schema, answers).visibleQuestionIds;
   const cleaned: Record<string, any> = {};
   for (const [key, val] of Object.entries(answers || {})) {
     if (visibleIds.has(key)) {
@@ -232,6 +615,62 @@ export const stripHiddenAnswers = (
     }
   }
   return cleaned;
+};
+
+export const clearSkippedAnswers = stripHiddenAnswers;
+
+export const getGridValidationDetails = (
+  question: QuestionnaireQuestion,
+  rawValue: unknown
+): GridValidationDetails => {
+  const missingRowIds: string[] = [];
+  const duplicateColumns: string[] = [];
+  const errors: string[] = [];
+
+  if (question.type !== 'multiple_choice_grid') {
+    return { missingRowIds, duplicateColumns, errors };
+  }
+
+  const rows = question.gridRows || [];
+  const gridMap =
+    rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue)
+      ? (rawValue as Record<string, unknown>)
+      : {};
+
+  if (question.requireResponsePerRow) {
+    for (const row of rows) {
+      const cellVal = gridMap[row.id] ?? gridMap[row.key];
+      if (!isGridRowValuePresent(cellVal)) {
+        missingRowIds.push(row.id);
+        errors.push(`Please select an option for row: "${row.label}".`);
+      }
+    }
+  } else if (question.required && !isAnswerPresent(gridMap)) {
+    errors.push(`"${question.label}" is required.`);
+  }
+
+  if (question.limitOneResponsePerColumn) {
+    const colCounts = new Map<string, number>();
+    for (const row of rows) {
+      const cellVal = gridMap[row.id] ?? gridMap[row.key];
+      const picks = Array.isArray(cellVal)
+        ? cellVal.map(v => String(v ?? '').trim()).filter(Boolean)
+        : typeof cellVal === 'string' && cellVal.trim()
+          ? [cellVal.trim()]
+          : [];
+      for (const col of picks) {
+        colCounts.set(col, (colCounts.get(col) || 0) + 1);
+      }
+    }
+    for (const [col, count] of colCounts.entries()) {
+      if (count > 1) {
+        duplicateColumns.push(col);
+        errors.push(`Please select at most one response per column ("${col}" selected multiple times).`);
+      }
+    }
+  }
+
+  return { missingRowIds, duplicateColumns, errors };
 };
 
 export const validateQuestionAnswer = (
@@ -242,6 +681,16 @@ export const validateQuestionAnswer = (
 ): QuestionValidationResult => {
   const errors: string[] = [];
   const warnings: string[] = [];
+
+  if (question.type === 'multiple_choice_grid') {
+    const gridDetails = getGridValidationDetails(question, rawValue);
+    return {
+      valid: gridDetails.errors.length === 0,
+      errors: gridDetails.errors,
+      warnings
+    };
+  }
+
   const rules = applySmartValidationDefaults(question);
   const present = isAnswerPresent(rawValue);
 
@@ -390,11 +839,12 @@ export const validateQuestionAnswer = (
 export const validateSectionAnswers = (
   section: QuestionnaireSection,
   answers: Record<string, any>,
-  schema?: QuestionnaireSchema
+  schema?: QuestionnaireSchema,
+  entryQuestionId?: string | null
 ): SubmissionValidationSummary => {
   const errorsByQuestionId: Record<string, string[]> = {};
   const warningsByQuestionId: Record<string, string[]> = {};
-  const visibleQuestions = getVisibleQuestionsForSection(section, answers);
+  const visibleQuestions = getVisibleQuestionsForSection(section, answers, schema, entryQuestionId);
 
   let valid = true;
   for (const q of visibleQuestions) {
@@ -419,11 +869,16 @@ export const validateFullSubmission = (
   const warningsByQuestionId: Record<string, string[]> = {};
   let valid = true;
 
-  for (const section of getVisibleSections(schema, answers)) {
-    const secRes = validateSectionAnswers(section, answers, schema);
-    if (!secRes.valid) valid = false;
-    Object.assign(errorsByQuestionId, secRes.errorsByQuestionId);
-    Object.assign(warningsByQuestionId, secRes.warningsByQuestionId);
+  const flow = computeQuestionnaireFlow(schema, answers);
+  for (const q of flow.visibleQuestions) {
+    const res = validateQuestionAnswer(q, answers[q.id], answers, schema);
+    if (res.errors.length > 0) {
+      errorsByQuestionId[q.id] = res.errors;
+      valid = false;
+    }
+    if (res.warnings.length > 0) {
+      warningsByQuestionId[q.id] = res.warnings;
+    }
   }
 
   return { valid, errorsByQuestionId, warningsByQuestionId };
@@ -464,36 +919,40 @@ export const evaluateSubmissionQualityFlags = (params: {
   const settings = questionnaire.settings;
   const flags: Array<Omit<SubmissionFlag, 'id' | 'submissionId' | 'createdAt'>> = [];
 
-  const visibleQuestions = getAllVisibleQuestions(questionnaire.schema, submission.answers || {});
+  const flow = computeQuestionnaireFlow(questionnaire.schema, submission.answers || {});
+  const visibleQuestions = flow.visibleQuestions;
+  const isEarlyTerminated = Boolean(submission.terminatedEarly || flow.earlyTermination?.triggered);
   const questionCount = Math.max(1, visibleQuestions.length);
 
-  // 1. TOO_FAST: Compare against configured minimum AND historical median
-  const minExpectedTotal = questionCount * (settings.min_expected_seconds_per_question || 4);
-  const thresholdExpected = minExpectedTotal * 0.4;
-  const peerDurations = existingSubmissions
-    .filter(s => s.id !== submission.id && Number(s.durationSeconds) > 0)
-    .map(s => Number(s.durationSeconds));
-  const medianDuration = peerDurations.length >= 3 ? computeMedian(peerDurations) : 0;
-  const thresholdMedian = medianDuration > 0 ? medianDuration * 0.35 : 0;
+  // 1. TOO_FAST: Based ONLY on questions actually shown/answered; exempt early-terminated screening interviews
+  if (!isEarlyTerminated) {
+    const minExpectedTotal = questionCount * (settings.min_expected_seconds_per_question || 4);
+    const thresholdExpected = minExpectedTotal * 0.4;
+    const peerDurations = existingSubmissions
+      .filter(s => s.id !== submission.id && !s.terminatedEarly && Number(s.durationSeconds) > 0)
+      .map(s => Number(s.durationSeconds));
+    const medianDuration = peerDurations.length >= 3 ? computeMedian(peerDurations) : 0;
+    const thresholdMedian = medianDuration > 0 ? medianDuration * 0.35 : 0;
 
-  if (
-    Number.isFinite(submission.durationSeconds) &&
-    ((thresholdExpected > 0 && submission.durationSeconds < thresholdExpected) ||
-      (thresholdMedian > 0 && submission.durationSeconds < thresholdMedian))
-  ) {
-    const reasons: string[] = [];
-    if (submission.durationSeconds < thresholdExpected) {
-      reasons.push(`under 40% of expected ${Math.round(minExpectedTotal)}s (${questionCount} questions)`);
+    if (
+      Number.isFinite(submission.durationSeconds) &&
+      ((thresholdExpected > 0 && submission.durationSeconds < thresholdExpected) ||
+        (thresholdMedian > 0 && submission.durationSeconds < thresholdMedian))
+    ) {
+      const reasons: string[] = [];
+      if (submission.durationSeconds < thresholdExpected) {
+        reasons.push(`under 40% of expected ${Math.round(minExpectedTotal)}s (${questionCount} shown questions)`);
+      }
+      if (thresholdMedian > 0 && submission.durationSeconds < thresholdMedian) {
+        reasons.push(`under 35% of peer median (${Math.round(medianDuration)}s)`);
+      }
+      flags.push({
+        flagType: 'TOO_FAST',
+        severity: submission.durationSeconds <= Math.max(5, minExpectedTotal * 0.2) ? 'critical' : 'warning',
+        message: `Completed in ${submission.durationSeconds}s (${reasons.join(' & ')}).`,
+        resolved: false
+      });
     }
-    if (thresholdMedian > 0 && submission.durationSeconds < thresholdMedian) {
-      reasons.push(`under 35% of peer median (${Math.round(medianDuration)}s)`);
-    }
-    flags.push({
-      flagType: 'TOO_FAST',
-      severity: submission.durationSeconds <= Math.max(5, minExpectedTotal * 0.2) ? 'critical' : 'warning',
-      message: `Completed in ${submission.durationSeconds}s (${reasons.join(' & ')}).`,
-      resolved: false
-    });
   }
 
   // 2. GPS_MISSING & GPS_LOW_ACCURACY
@@ -623,6 +1082,12 @@ export const evaluateSubmissionQualityFlags = (params: {
 
 // -------------------- FLATTENED CSV EXPORT --------------------
 
+export const formatGridCellValue = (val: unknown): string => {
+  if (val === null || val === undefined) return '';
+  if (Array.isArray(val)) return val.map(v => String(v ?? '').trim()).filter(Boolean).join('; ');
+  return String(val);
+};
+
 const escapeCsvCell = (raw: unknown): string => {
   let str = '';
   if (raw === null || raw === undefined) {
@@ -634,7 +1099,10 @@ const escapeCsvCell = (raw: unknown): string => {
     if ('lat' in obj && 'lng' in obj) {
       str = `${obj.lat}, ${obj.lng}`;
     } else {
-      str = JSON.stringify(obj);
+      str = Object.entries(obj)
+        .filter(([, v]) => isGridRowValuePresent(v))
+        .map(([k, v]) => `${k}: ${formatGridCellValue(v)}`)
+        .join(' | ');
     }
   } else {
     str = String(raw);
@@ -654,10 +1122,39 @@ export const flattenSubmissionsToCsv = (
   submissions: StudioFormSubmission[]
 ): string => {
   const questions = (questionnaire.schema?.sections || []).flatMap(s => s.questions || []);
+
+  const questionColumns: Array<{
+    header: string;
+    questionId: string;
+    rowId?: string;
+    rowKey?: string;
+  }> = [];
+
+  for (const q of questions) {
+    const baseLabel = q.label || q.key || q.id;
+    if (q.type === 'multiple_choice_grid' && (q.gridRows || []).length > 0) {
+      for (const row of q.gridRows || []) {
+        questionColumns.push({
+          header: `${baseLabel} [${row.label || row.key || row.id}]`,
+          questionId: q.id,
+          rowId: row.id,
+          rowKey: row.key
+        });
+      }
+    } else {
+      questionColumns.push({
+        header: baseLabel,
+        questionId: q.id
+      });
+    }
+  }
+
   const headers = [
     'Submission ID',
     'Collector',
     'Review Status',
+    'Terminated Early',
+    'Termination Reason',
     'Started At',
     'Submitted At',
     'Duration (Seconds)',
@@ -666,19 +1163,39 @@ export const flattenSubmissionsToCsv = (
     'GPS Longitude',
     'GPS Accuracy (m)',
     'Open Flags',
-    ...questions.map(q => q.label || q.key || q.id)
+    ...questionColumns.map(c => c.header)
   ];
 
   const rows = submissions.map(sub => {
+    const flow = computeQuestionnaireFlow(questionnaire.schema, sub.answers || {});
+    const isTerminatedEarly = Boolean(sub.terminatedEarly || flow.earlyTermination?.triggered);
+    const terminationReason = sub.terminationReason || flow.earlyTermination?.reason || '';
+
     const openFlags = (sub.flags || [])
       .filter(f => !f.resolved)
       .map(f => `${f.flagType}: ${f.message}`)
       .join(' | ');
 
+    const questionValues = questionColumns.map(col => {
+      if (!flow.visibleQuestionIds.has(col.questionId)) {
+        return '';
+      }
+      const raw = sub.answers?.[col.questionId];
+      if (col.rowId !== undefined) {
+        if (!raw || typeof raw !== 'object') return '';
+        const gridObj = raw as Record<string, unknown>;
+        const cellVal = gridObj[col.rowId] ?? (col.rowKey ? gridObj[col.rowKey] : undefined);
+        return formatGridCellValue(cellVal);
+      }
+      return raw ?? '';
+    });
+
     return [
       sub.id,
       sub.collectorName,
       sub.reviewStatus,
+      isTerminatedEarly ? 'Yes' : 'No',
+      terminationReason,
       sub.startedAt,
       sub.submittedAt,
       sub.durationSeconds,
@@ -687,7 +1204,7 @@ export const flattenSubmissionsToCsv = (
       sub.gpsLng ?? '',
       sub.gpsAccuracyMeters ?? '',
       openFlags,
-      ...questions.map(q => sub.answers?.[q.id] ?? '')
+      ...questionValues
     ]
       .map(escapeCsvCell)
       .join(',');

@@ -484,7 +484,7 @@ export interface AccountabilityComplaint {
   projectId: string;
   referenceCode: string;
   category: 'Service Delivery' | 'Staff Conduct' | 'Fraud/Corruption' | 'Safeguarding' | 'Feedback';
-  channel: 'Helpline' | 'Suggestion Box' | 'Community Meeting' | 'Digital Portal';
+  channel: 'Helpline' | 'Suggestion Box' | 'Community Meeting' | 'Digital Portal' | 'Project Feedback Board';
   isAnonymous: boolean;
   complainantName?: string;
   complainantContact?: string;
@@ -902,10 +902,24 @@ export type QuestionnaireQuestionType =
   | 'phone'
   | 'single_choice'
   | 'multiple_choice'
+  | 'multiple_choice_grid'
   | 'rating'
   | 'gps'
   | 'image'
   | 'audio';
+
+export type OptionRouteAction = 'next' | 'section' | 'question' | 'end_early';
+
+export interface OptionRouteRule {
+  action: OptionRouteAction;
+  targetId?: string;
+}
+
+export interface GridRowDefinition {
+  id: string;
+  key: string;
+  label: string;
+}
 
 export type SkipLogicOperator =
   | 'equals'
@@ -955,6 +969,13 @@ export interface QuestionnaireQuestion {
   placeholder?: string;
   options?: string[]; // for single_choice / multiple_choice
   displayVariant?: 'radio' | 'dropdown'; // for single_choice
+  enableOptionRouting?: boolean; // Google-Forms-style jump / early-end per option
+  optionRouting?: Record<string, OptionRouteRule>;
+  gridRows?: GridRowDefinition[]; // for multiple_choice_grid
+  gridColumns?: string[]; // for multiple_choice_grid
+  allowMultiplePerRow?: boolean; // checkbox grid mode
+  requireResponsePerRow?: boolean; // require one choice per row
+  limitOneResponsePerColumn?: boolean; // limit each column to at most 1 row
   ratingMax?: number; // default 5 for rating
   validation?: QuestionValidationRules;
   skipLogic?: SkipLogicGroup;
@@ -1044,5 +1065,7 @@ export interface StudioFormSubmission {
   collectedOffline: boolean;
   syncedAt?: string | null;
   reviewStatus: StudioSubmissionReviewStatus;
+  terminatedEarly?: boolean;
+  terminationReason?: string | null;
   flags?: SubmissionFlag[];
 }

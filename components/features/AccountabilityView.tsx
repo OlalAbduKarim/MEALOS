@@ -46,7 +46,9 @@ export const AccountabilityView: React.FC<AccountabilityViewProps> = ({ activePr
       if (!res.success) {
         setError(res.error || 'Failed to load complaints from Supabase.');
       } else {
-        setComplaints(res.data || []);
+        setComplaints(
+          (res.data || []).filter(c => (c.channel as string) !== 'Project Feedback Board')
+        );
       }
     } catch (e: any) {
       setError(e?.message || 'Error querying complaints from Supabase.');

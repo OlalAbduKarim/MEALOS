@@ -14,6 +14,10 @@ import {
   SubmissionFlag,
   SuccessStory
 } from '../types';
+import {
+  computeQuestionnaireFlow,
+  formatGridCellValue
+} from '../utils/questionnaireEngine';
 
 export const DEFAULT_QUESTIONNAIRE_SETTINGS: QuestionnaireSettings = {
   capture_gps: true,
@@ -63,6 +67,17 @@ const mapFlagRow = (row: any): SubmissionFlag => ({
 
 const mapSubmissionRow = (row: any, flagsBySubId: Map<string, SubmissionFlag[]>): StudioFormSubmission => {
   const id = String(row.id);
+  const rawAnswersObj =
+    (row.answers && Object.keys(row.answers).length > 0 ? row.answers : row.data) || {};
+  const meta =
+    rawAnswersObj && typeof rawAnswersObj.__meta === 'object' && rawAnswersObj.__meta !== null
+      ? rawAnswersObj.__meta
+      : null;
+  const cleanAnswers: Record<string, any> = {};
+  for (const [k, v] of Object.entries(rawAnswersObj)) {
+    if (k !== '__meta') cleanAnswers[k] = v;
+  }
+
   const gpsFromLegacy =
     row.gps_location && typeof row.gps_location === 'object' ? row.gps_location : null;
   const gpsLat =
@@ -90,7 +105,7 @@ const mapSubmissionRow = (row: any, flagsBySubId: Map<string, SubmissionFlag[]>)
     projectId: String(row.project_id || ''),
     submittedBy: row.submitted_by || null,
     collectorName: String(row.collector_name || row.enumerator_name || 'Field Collector'),
-    answers: (row.answers && Object.keys(row.answers).length > 0 ? row.answers : row.data) || {},
+    answers: cleanAnswers,
     startedAt: row.started_at || row.submission_date || new Date().toISOString(),
     submittedAt: row.submitted_at || row.submission_date || new Date().toISOString(),
     durationSeconds: Number.isFinite(Number(row.duration_seconds)) ? Number(row.duration_seconds) : 0,
@@ -102,6 +117,8 @@ const mapSubmissionRow = (row: any, flagsBySubId: Map<string, SubmissionFlag[]>)
     reviewStatus: (['pending', 'approved', 'flagged', 'rejected'].includes(row.review_status)
       ? row.review_status
       : 'pending') as StudioSubmissionReviewStatus,
+    terminatedEarly: Boolean(row.terminated_early ?? meta?.terminatedEarly),
+    terminationReason: row.termination_reason ?? meta?.terminationReason ?? null,
     flags: flagsBySubId.get(id) || []
   };
 };
@@ -291,6 +308,8 @@ export const fieldStudioService = {
         collected_offline: Boolean(submission.collectedOffline),
         synced_at: submission.syncedAt || new Date().toISOString(),
         review_status: effectiveReviewStatus,
+        terminated_early: Boolean(submission.terminatedEarly),
+        termination_reason: submission.terminationReason || null,
         status:
           effectiveReviewStatus === 'approved'
             ? 'approved'
@@ -299,7 +318,28 @@ export const fieldStudioService = {
               : 'submitted'
       };
 
-      const { error: subError } = await supabase.from('form_submissions').upsert(row);
+      let { error: subError } = await supabase.from('form_submissions').upsert(row);
+      if (subError && String(subError.message || '').toLowerCase().includes('terminated_')) {
+        // Fallback if database has not yet run latest v6 SQL migration for terminated_early columns
+        const fallbackAnswers = submission.terminatedEarly
+          ? {
+              ...(submission.answers || {}),
+              __meta: {
+                terminatedEarly: true,
+                terminationReason: submission.terminationReason || null
+              }
+            }
+          : submission.answers || {};
+        const fallbackRow: Record<string, any> = {
+          ...row,
+          answers: fallbackAnswers,
+          data: fallbackAnswers
+        };
+        delete fallbackRow.terminated_early;
+        delete fallbackRow.termination_reason;
+        const retry = await supabase.from('form_submissions').upsert(fallbackRow);
+        subError = retry.error;
+      }
       if (subError) {
         return { success: false, error: subError.message };
       }
@@ -538,39 +578,10 @@ export const fieldStudioService = {
     submissions: StudioFormSubmission[];
     datasetName?: string;
   }): Promise<ApiResponse<{ dataset: Dataset; rowCount: number }>> {
-    const questions = params.questionnaire.schema.sections.flatMap(s => s.questions);
-
-    const mapQuestionTypeToDatasetType = (q: QuestionnaireQuestion): DatasetColumnType => {
-      switch (q.type) {
-        case 'number':
-        case 'decimal':
-        case 'age':
-        case 'year':
-        case 'rating':
-          return 'number';
-        case 'date':
-          return 'date';
-        case 'single_choice':
-          return 'categorical';
-        default:
-          return 'text';
-      }
-    };
-
-    const columnsSchema: DatasetColumnSchema[] = [
-      { key: 'submission_id', label: 'Submission ID', type: 'text' },
-      { key: 'collector_name', label: 'Collector', type: 'categorical' },
-      { key: 'submitted_at', label: 'Submitted At', type: 'date' },
-      { key: 'duration_seconds', label: 'Duration (sec)', type: 'number' },
-      { key: 'review_status', label: 'Review Status', type: 'categorical' },
-      { key: 'gps_lat', label: 'GPS Latitude', type: 'number' },
-      { key: 'gps_lng', label: 'GPS Longitude', type: 'number' },
-      ...questions.map(q => ({
-        key: q.key || q.id,
-        label: q.label || q.key || q.id,
-        type: mapQuestionTypeToDatasetType(q)
-      }))
-    ];
+    const { columnsSchema, rowsData } = buildDataSheetPayload(
+      params.questionnaire,
+      params.submissions
+    );
 
     const datasetSaveRes = await mealApiClient.saveDataset({
       projectId: params.questionnaire.projectId,
@@ -584,36 +595,11 @@ export const fieldStudioService = {
     }
 
     const dataset = datasetSaveRes.data;
-    const rowsPayload = params.submissions.map(sub => {
-      const rowData: Record<string, any> = {
-        submission_id: sub.id,
-        collector_name: sub.collectorName,
-        submitted_at: sub.submittedAt ? sub.submittedAt.split('T')[0] : '',
-        duration_seconds: sub.durationSeconds,
-        review_status: sub.reviewStatus,
-        gps_lat: sub.gpsLat ?? '',
-        gps_lng: sub.gpsLng ?? ''
-      };
-
-      for (const q of questions) {
-        const key = q.key || q.id;
-        const val = sub.answers?.[q.id];
-        if (val === null || val === undefined) {
-          rowData[key] = '';
-        } else if (Array.isArray(val)) {
-          rowData[key] = val.join('; ');
-        } else if (typeof val === 'object' && 'lat' in val && 'lng' in val) {
-          rowData[key] = `${val.lat}, ${val.lng}`;
-        } else {
-          rowData[key] = val;
-        }
-      }
-      return {
-        datasetId: dataset.id,
-        reportingPeriodId: null,
-        rowData
-      };
-    });
+    const rowsPayload = rowsData.map(rowData => ({
+      datasetId: dataset.id,
+      reportingPeriodId: null,
+      rowData
+    }));
 
     const insertRes = await mealApiClient.bulkInsertDatasetRows(rowsPayload);
     if (!insertRes.success) {
@@ -627,3 +613,157 @@ export const fieldStudioService = {
     };
   }
 };
+
+/**
+ * Pure builder turning questionnaire schema + submissions into typed Data Sheet columns & flattened rows.
+ * Expands `multiple_choice_grid` into one `categorical` column per row so Descriptive Statistics
+ * generates frequency tables & bar charts for every grid statement.
+ */
+export function buildDataSheetPayload(
+  questionnaire: Questionnaire,
+  submissions: StudioFormSubmission[]
+): {
+  columnsSchema: DatasetColumnSchema[];
+  rowsData: Array<Record<string, any>>;
+} {
+  const questions = questionnaire.schema.sections.flatMap(s => s.questions || []);
+
+  const mapQuestionTypeToDatasetType = (q: QuestionnaireQuestion): DatasetColumnType => {
+    switch (q.type) {
+      case 'number':
+      case 'decimal':
+      case 'age':
+      case 'year':
+      case 'rating':
+        return 'number';
+      case 'date':
+        return 'date';
+      case 'single_choice':
+      case 'multiple_choice_grid':
+        return 'categorical';
+      default:
+        return 'text';
+    }
+  };
+
+  const usedKeys = new Set<string>([
+    'submission_id',
+    'collector_name',
+    'submitted_at',
+    'duration_seconds',
+    'review_status',
+    'terminated_early',
+    'termination_reason',
+    'gps_lat',
+    'gps_lng'
+  ]);
+
+  const allocKey = (preferred: string): string => {
+    const clean = preferred.replace(/[^a-zA-Z0-9_]/g, '_') || 'col';
+    let candidate = clean;
+    let i = 2;
+    while (usedKeys.has(candidate)) {
+      candidate = `${clean}_${i++}`;
+    }
+    usedKeys.add(candidate);
+    return candidate;
+  };
+
+  const expandedQuestions: Array<{
+    columnKey: string;
+    label: string;
+    type: DatasetColumnType;
+    questionId: string;
+    rowId?: string;
+    rowKey?: string;
+  }> = [];
+
+  for (const q of questions) {
+    const baseKey = q.key || q.id;
+    const baseLabel = q.label || q.key || q.id;
+    if (q.type === 'multiple_choice_grid' && (q.gridRows || []).length > 0) {
+      for (const row of q.gridRows || []) {
+        expandedQuestions.push({
+          columnKey: allocKey(`${baseKey}_${row.key || row.id}`),
+          label: `${baseLabel} [${row.label || row.key || row.id}]`,
+          type: 'categorical',
+          questionId: q.id,
+          rowId: row.id,
+          rowKey: row.key
+        });
+      }
+    } else {
+      expandedQuestions.push({
+        columnKey: allocKey(baseKey),
+        label: baseLabel,
+        type: mapQuestionTypeToDatasetType(q),
+        questionId: q.id
+      });
+    }
+  }
+
+  const columnsSchema: DatasetColumnSchema[] = [
+    { key: 'submission_id', label: 'Submission ID', type: 'text' },
+    { key: 'collector_name', label: 'Collector', type: 'categorical' },
+    { key: 'submitted_at', label: 'Submitted At', type: 'date' },
+    { key: 'duration_seconds', label: 'Duration (sec)', type: 'number' },
+    { key: 'review_status', label: 'Review Status', type: 'categorical' },
+    { key: 'terminated_early', label: 'Terminated Early', type: 'categorical' },
+    { key: 'termination_reason', label: 'Termination Reason', type: 'text' },
+    { key: 'gps_lat', label: 'GPS Latitude', type: 'number' },
+    { key: 'gps_lng', label: 'GPS Longitude', type: 'number' },
+    ...expandedQuestions.map(item => ({
+      key: item.columnKey,
+      label: item.label,
+      type: item.type
+    }))
+  ];
+
+  const rowsData = submissions.map(sub => {
+    const flow = computeQuestionnaireFlow(questionnaire.schema, sub.answers || {});
+    const isTerminated = Boolean(sub.terminatedEarly || flow.earlyTermination?.triggered);
+    const termReason = sub.terminationReason || flow.earlyTermination?.reason || '';
+
+    const rowData: Record<string, any> = {
+      submission_id: sub.id,
+      collector_name: sub.collectorName,
+      submitted_at: sub.submittedAt ? sub.submittedAt.split('T')[0] : '',
+      duration_seconds: sub.durationSeconds,
+      review_status: sub.reviewStatus,
+      terminated_early: isTerminated ? 'Yes' : 'No',
+      termination_reason: termReason,
+      gps_lat: sub.gpsLat ?? '',
+      gps_lng: sub.gpsLng ?? ''
+    };
+
+    for (const item of expandedQuestions) {
+      if (!flow.visibleQuestionIds.has(item.questionId)) {
+        rowData[item.columnKey] = '';
+        continue;
+      }
+
+      const val = sub.answers?.[item.questionId];
+      if (item.rowId !== undefined) {
+        if (!val || typeof val !== 'object') {
+          rowData[item.columnKey] = '';
+        } else {
+          const gridObj = val as Record<string, unknown>;
+          const cellVal = gridObj[item.rowId] ?? (item.rowKey ? gridObj[item.rowKey] : undefined);
+          rowData[item.columnKey] = formatGridCellValue(cellVal);
+        }
+      } else if (val === null || val === undefined) {
+        rowData[item.columnKey] = '';
+      } else if (Array.isArray(val)) {
+        rowData[item.columnKey] = val.join('; ');
+      } else if (typeof val === 'object' && 'lat' in val && 'lng' in val) {
+        rowData[item.columnKey] = `${val.lat}, ${val.lng}`;
+      } else {
+        rowData[item.columnKey] = val;
+      }
+    }
+
+    return rowData;
+  });
+
+  return { columnsSchema, rowsData };
+}

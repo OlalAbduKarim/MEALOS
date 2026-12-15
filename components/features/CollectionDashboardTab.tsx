@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FeatureViewType,
   Questionnaire,
@@ -14,7 +14,14 @@ import {
   PendingSyncSubmissionRow,
   subscribeOfflineQueueChange
 } from '../../services/fieldOfflineDb';
-import { flattenSubmissionsToCsv } from '../../utils/questionnaireEngine';
+import {
+  formatGridCellValue
+} from '../../utils/questionnaireEngine';
+import {
+  exportQuestionnaireData,
+  ExportScopeOption,
+  QuestionnaireExportFormat
+} from '../../utils/exportEngine';
 import Button from '../ui/Button';
 
 interface CollectionDashboardTabProps {
@@ -121,6 +128,40 @@ const MediaValueRenderer: React.FC<{
     );
   }
 
+  if (question.type === 'multiple_choice_grid' && typeof value === 'object' && !Array.isArray(value)) {
+    const gridMap = value as Record<string, unknown>;
+    const rows = question.gridRows || [];
+    const entries =
+      rows.length > 0
+        ? rows.map(row => ({
+            id: row.id,
+            label: row.label,
+            val: formatGridCellValue(gridMap[row.id] ?? gridMap[row.key])
+          }))
+        : Object.entries(gridMap).map(([k, v]) => ({
+            id: k,
+            label: k,
+            val: formatGridCellValue(v)
+          }));
+
+    if (entries.length === 0) {
+      return <span className="text-slate-400 italic">No response</span>;
+    }
+
+    return (
+      <div className="mt-1.5 border border-slate-200 rounded-md overflow-hidden divide-y divide-slate-200 bg-slate-50/50">
+        {entries.map(item => (
+          <div key={item.id} className="px-3 py-1.5 flex items-start justify-between gap-4 text-xs">
+            <span className="text-slate-600">{item.label}</span>
+            <span className="font-semibold text-slate-900 text-right">
+              {item.val || <span className="text-slate-400 font-normal">—</span>}
+            </span>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   if (typeof value === 'object' && 'lat' in value && 'lng' in value) {
     return (
       <span className="tabular-nums text-slate-800">
@@ -130,10 +171,28 @@ const MediaValueRenderer: React.FC<{
   }
 
   if (Array.isArray(value)) {
-    return <span className="text-slate-800">{value.join(', ')}</span>;
+    return <span className="text-slate-800">{value.join('; ')}</span>;
+  }
+
+  if (typeof value === 'object') {
+    const pairs = Object.entries(value as Record<string, unknown>)
+      .map(([k, v]) => `${k}: ${formatGridCellValue(v)}`)
+      .filter(Boolean);
+    return <span className="text-slate-800">{pairs.join(' · ') || '—'}</span>;
   }
 
   return <span className="text-slate-800 whitespace-pre-wrap">{String(value)}</span>;
+};
+
+const flattenSearchableText = (val: unknown): string => {
+  if (val === null || val === undefined) return '';
+  if (Array.isArray(val)) return val.map(flattenSearchableText).join(' ');
+  if (typeof val === 'object') {
+    return Object.values(val as Record<string, unknown>)
+      .map(flattenSearchableText)
+      .join(' ');
+  }
+  return String(val);
 };
 
 export const CollectionDashboardTab: React.FC<CollectionDashboardTabProps> = ({
@@ -149,6 +208,10 @@ export const CollectionDashboardTab: React.FC<CollectionDashboardTabProps> = ({
   const [pendingOfflineRows, setPendingOfflineRows] = useState<PendingSyncSubmissionRow[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isPushingDataset, setIsPushingDataset] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportScope, setExportScope] = useState<ExportScopeOption>('filtered');
+  const [isExporting, setIsExporting] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Promote to Success Story inline modal inside drawer
@@ -215,9 +278,10 @@ export const CollectionDashboardTab: React.FC<CollectionDashboardTabProps> = ({
         const needle = searchTerm.toLowerCase();
         const matchesMeta =
           sub.collectorName.toLowerCase().includes(needle) ||
-          sub.id.toLowerCase().includes(needle);
+          sub.id.toLowerCase().includes(needle) ||
+          (sub.terminationReason || '').toLowerCase().includes(needle);
         const matchesAnswers = Object.values(sub.answers || {}).some(v =>
-          String(v ?? '').toLowerCase().includes(needle)
+          flattenSearchableText(v).toLowerCase().includes(needle)
         );
         return matchesMeta || matchesAnswers;
       }
@@ -252,15 +316,70 @@ export const CollectionDashboardTab: React.FC<CollectionDashboardTabProps> = ({
     }
   };
 
-  const handleExportCsv = () => {
-    const csv = flattenSubmissionsToCsv(questionnaire, filteredSubmissions);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${questionnaire.title.replace(/[^a-zA-Z0-9_-]/g, '_')}_submissions.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [exportMenuOpen]);
+
+  const approvedSubmissions = useMemo(
+    () => submissions.filter(s => s.reviewStatus === 'approved'),
+    [submissions]
+  );
+
+  const exportTargetSubmissions = useMemo(() => {
+    if (exportScope === 'all') return submissions;
+    if (exportScope === 'approved') return approvedSubmissions;
+    return filteredSubmissions;
+  }, [exportScope, submissions, approvedSubmissions, filteredSubmissions]);
+
+  const exportScopeLabel =
+    exportScope === 'all'
+      ? 'All Submissions'
+      : exportScope === 'approved'
+        ? 'Approved Submissions Only'
+        : 'Filtered View';
+
+  const handleExportFormat = async (format: QuestionnaireExportFormat) => {
+    if (exportTargetSubmissions.length === 0 || isExporting) return;
+    setIsExporting(true);
+    setActionMessage(null);
+    try {
+      await exportQuestionnaireData(
+        format,
+        questionnaire,
+        exportTargetSubmissions,
+        exportScopeLabel
+      );
+      setExportMenuOpen(false);
+      const count = exportTargetSubmissions.length;
+      const formatNotices: Record<QuestionnaireExportFormat, string> = {
+        xlsx: `Exported ${count} submission(s) to Excel (.xlsx) with Submissions Data, Codebook, and Summary sheets.`,
+        csv: `Exported ${count} submission(s) to flat UTF-8 CSV (${exportScopeLabel}).`,
+        r: `Exported R bundle (.zip with data.csv and import_to_R.R) for ${count} submission(s).`,
+        spss: `Exported SPSS bundle (.zip with spss_data.csv and import_to_spss.sps) for ${count} submission(s).`
+      };
+      setActionMessage({ type: 'success', text: formatNotices[format] });
+    } catch (err: any) {
+      setActionMessage({
+        type: 'error',
+        text: err?.message || 'Failed to generate export file.'
+      });
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   const handlePushToDataSheet = async () => {
@@ -311,9 +430,9 @@ export const CollectionDashboardTab: React.FC<CollectionDashboardTabProps> = ({
     const narrativeSeed = firstLongText
       ? String(sub.answers[firstLongText.id])
       : allQuestions
-          .filter(q => q.type !== 'image' && q.type !== 'audio' && sub.answers?.[q.id])
+          .filter(q => q.type !== 'image' && q.type !== 'audio' && q.type !== 'multiple_choice_grid' && sub.answers?.[q.id])
           .slice(0, 4)
-          .map(q => `${q.label}: ${sub.answers[q.id]}`)
+          .map(q => `${q.label}: ${flattenSearchableText(sub.answers[q.id])}`)
           .join('\n');
 
     setStoryTitle(`Field Story — ${questionnaire.title}`);
@@ -445,7 +564,7 @@ export const CollectionDashboardTab: React.FC<CollectionDashboardTabProps> = ({
       )}
 
       {/* Filter Tabs & Export/Push Actions */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="bg-white border border-slate-200 rounded-xl">
         <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
@@ -480,9 +599,140 @@ export const CollectionDashboardTab: React.FC<CollectionDashboardTabProps> = ({
               placeholder="Search collector or answer..."
               className="px-3 py-1.5 text-xs rounded-md border border-slate-300 bg-white focus:outline-none focus:border-primary"
             />
-            <Button size="sm" variant="secondary" onClick={handleExportCsv} disabled={filteredSubmissions.length === 0}>
-              Export CSV
-            </Button>
+            <div className="relative" ref={exportMenuRef}>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={submissions.length === 0 || isExporting}
+                onClick={() => setExportMenuOpen(prev => !prev)}
+                aria-expanded={exportMenuOpen}
+                aria-haspopup="menu"
+              >
+                {isExporting ? 'Exporting...' : 'Export Data ▾'}
+              </Button>
+
+              {exportMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-1.5 w-80 bg-white border border-slate-200 rounded-lg shadow-lg z-40 overflow-hidden"
+                >
+                  {/* Export Scope Selection */}
+                  <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 space-y-1.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      Export Scope
+                    </div>
+                    <label className="flex items-center justify-between text-xs text-slate-700 cursor-pointer py-0.5">
+                      <span className="flex items-center gap-2">
+                        <input
+                          type="radio"
+                          name="export_scope"
+                          checked={exportScope === 'filtered'}
+                          onChange={() => setExportScope('filtered')}
+                          className="accent-slate-900"
+                        />
+                        <span>Export Filtered View</span>
+                      </span>
+                      <span className="text-[11px] text-slate-500 tabular-nums">
+                        {filteredSubmissions.length} rows
+                      </span>
+                    </label>
+                    <label className="flex items-center justify-between text-xs text-slate-700 cursor-pointer py-0.5">
+                      <span className="flex items-center gap-2">
+                        <input
+                          type="radio"
+                          name="export_scope"
+                          checked={exportScope === 'all'}
+                          onChange={() => setExportScope('all')}
+                          className="accent-slate-900"
+                        />
+                        <span>Export All Submissions</span>
+                      </span>
+                      <span className="text-[11px] text-slate-500 tabular-nums">
+                        {submissions.length} rows
+                      </span>
+                    </label>
+                    <label className="flex items-center justify-between text-xs text-slate-700 cursor-pointer py-0.5">
+                      <span className="flex items-center gap-2">
+                        <input
+                          type="radio"
+                          name="export_scope"
+                          checked={exportScope === 'approved'}
+                          onChange={() => setExportScope('approved')}
+                          className="accent-slate-900"
+                        />
+                        <span>Approved Submissions Only</span>
+                      </span>
+                      <span className="text-[11px] text-slate-500 tabular-nums">
+                        {approvedSubmissions.length} rows
+                      </span>
+                    </label>
+                  </div>
+
+                  {/* Format Actions */}
+                  <div className="p-1.5 divide-y divide-slate-100">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={exportTargetSubmissions.length === 0 || isExporting}
+                      onClick={() => handleExportFormat('xlsx')}
+                      className="w-full text-left px-2.5 py-2 rounded-md hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                    >
+                      <div className="text-xs font-semibold text-slate-900">
+                        Export to Excel (.xlsx)
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Multi-sheet workbook with Data, Codebook & Summary
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={exportTargetSubmissions.length === 0 || isExporting}
+                      onClick={() => handleExportFormat('csv')}
+                      className="w-full text-left px-2.5 py-2 rounded-md hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                    >
+                      <div className="text-xs font-semibold text-slate-900">
+                        Export to CSV (.csv)
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Clean flat table with grid rows expanded
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={exportTargetSubmissions.length === 0 || isExporting}
+                      onClick={() => handleExportFormat('r')}
+                      className="w-full text-left px-2.5 py-2 rounded-md hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                    >
+                      <div className="text-xs font-semibold text-slate-900">
+                        Export for R (.zip)
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        data.csv + import_to_R.R factor & typing script
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={exportTargetSubmissions.length === 0 || isExporting}
+                      onClick={() => handleExportFormat('spss')}
+                      className="w-full text-left px-2.5 py-2 rounded-md hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                    >
+                      <div className="text-xs font-semibold text-slate-900">
+                        Export for SPSS (.zip)
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        spss_data.csv + import_to_spss.sps syntax & labels
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
             <Button size="sm" variant="primary" onClick={handlePushToDataSheet} disabled={isPushingDataset || submissions.length === 0}>
               {isPushingDataset ? 'Pushing...' : 'Push to Data Sheet'}
             </Button>
@@ -490,7 +740,7 @@ export const CollectionDashboardTab: React.FC<CollectionDashboardTabProps> = ({
         </div>
 
         {/* Submissions Table */}
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto rounded-b-xl">
           {isLoading ? (
             <div className="p-10 text-center text-xs text-slate-500">Loading field submissions...</div>
           ) : filteredSubmissions.length === 0 ? (
@@ -529,6 +779,7 @@ export const CollectionDashboardTab: React.FC<CollectionDashboardTabProps> = ({
                         <div className="text-[11px] text-slate-500 tabular-nums">
                           {new Date(sub.submittedAt).toLocaleString()}
                           {sub.collectedOffline ? ' · Offline' : ''}
+                          {sub.terminatedEarly ? ' · Ended Early' : ''}
                         </div>
                       </td>
                       <td className="px-4 py-3 tabular-nums font-medium text-slate-700">
@@ -766,6 +1017,11 @@ export const CollectionDashboardTab: React.FC<CollectionDashboardTabProps> = ({
                   <div className="text-slate-600">
                     Capture mode: {selectedSubmission.collectedOffline ? 'Offline (Synced)' : 'Direct Online'}
                   </div>
+                  {selectedSubmission.terminatedEarly && (
+                    <div className="text-amber-800 font-medium">
+                      Terminated Early: {selectedSubmission.terminationReason || 'Routing rule'}
+                    </div>
+                  )}
                 </div>
 
                 <div className="border border-slate-200 rounded-lg p-3.5 space-y-2">

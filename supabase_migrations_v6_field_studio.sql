@@ -143,7 +143,9 @@ ALTER TABLE public.form_submissions
   ADD COLUMN IF NOT EXISTS gps_accuracy_meters DOUBLE PRECISION,
   ADD COLUMN IF NOT EXISTS collected_offline BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS synced_at TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS review_status TEXT NOT NULL DEFAULT 'pending';
+  ADD COLUMN IF NOT EXISTS review_status TEXT NOT NULL DEFAULT 'pending',
+  ADD COLUMN IF NOT EXISTS terminated_early BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS termination_reason TEXT;
 
 DO $$
 BEGIN

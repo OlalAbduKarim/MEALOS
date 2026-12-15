@@ -54,6 +54,9 @@ import EvaluationManagementView from './components/features/EvaluationManagement
 import AccountabilityView from './components/features/AccountabilityView';
 import RiskRegisterView from './components/features/RiskRegisterView';
 import ReportGeneratorView from './components/features/ReportGeneratorView';
+import ReportTemplatesView, { ReportTemplatePreset } from './components/features/ReportTemplatesView';
+import ExportVisualsView from './components/features/ExportVisualsView';
+import FeedbackToolView from './components/features/FeedbackToolView';
 import AuditTrailView from './components/features/AuditTrailView';
 import UserManagementView from './components/features/UserManagementView';
 import MealWorkspaceView from './components/features/MealWorkspaceView';
@@ -158,6 +161,8 @@ const App: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [pendingStudioQuestionnaireId, setPendingStudioQuestionnaireId] = useState<string | null>(null);
+  const [pendingReportTemplatePreset, setPendingReportTemplatePreset] = useState<ReportTemplatePreset | null>(null);
 
   // Scoped Pagination & Lazy Portfolio State
   const [projectsMeta, setProjectsMeta] = useState({ totalCount: 0, page: 1, hasMore: false, isLoadingMore: false });
@@ -1679,13 +1684,47 @@ const App: React.FC = () => {
                 );
             // Data Lifecycle & Field Questionnaire Studio
             case 'form_builder':
-                return <QuestionnaireStudioView activeProject={activeProject} initialSubTab="design" onNavigateView={(view) => navigateToView(view)} />;
+                return (
+                  <QuestionnaireStudioView
+                    activeProject={activeProject}
+                    initialSubTab="design"
+                    initialSelectedQuestionnaireId={pendingStudioQuestionnaireId}
+                    onInitialQuestionnaireConsumed={() => setPendingStudioQuestionnaireId(null)}
+                    onNavigateView={(view) => navigateToView(view)}
+                  />
+                );
             case 'form_submissions':
-                return <QuestionnaireStudioView activeProject={activeProject} initialSubTab="dashboard" onNavigateView={(view) => navigateToView(view)} />;
+                return (
+                  <QuestionnaireStudioView
+                    activeProject={activeProject}
+                    initialSubTab="dashboard"
+                    initialSelectedQuestionnaireId={pendingStudioQuestionnaireId}
+                    onInitialQuestionnaireConsumed={() => setPendingStudioQuestionnaireId(null)}
+                    onNavigateView={(view) => navigateToView(view)}
+                  />
+                );
             case 'form_templates':
-                return <FormTemplatesView activeProject={activeProject} onUseTemplateComplete={() => navigateToView('form_builder', 'data_management')} />;
+                return (
+                  <FormTemplatesView
+                    activeProject={activeProject}
+                    onUseTemplateComplete={(createdQuestionnaireId) => {
+                      if (createdQuestionnaireId) {
+                        setPendingStudioQuestionnaireId(createdQuestionnaireId);
+                      }
+                      navigateToView('form_builder', 'data_management');
+                    }}
+                  />
+                );
             case 'mobile_app_sync':
-                return <QuestionnaireStudioView activeProject={activeProject} initialSubTab="collect" onNavigateView={(view) => navigateToView(view)} />;
+                return (
+                  <QuestionnaireStudioView
+                    activeProject={activeProject}
+                    initialSubTab="collect"
+                    initialSelectedQuestionnaireId={pendingStudioQuestionnaireId}
+                    onInitialQuestionnaireConsumed={() => setPendingStudioQuestionnaireId(null)}
+                    onNavigateView={(view) => navigateToView(view)}
+                  />
+                );
             case 'import_data':
                 return <ImportDataView activeProject={activeProject} projectIndicators={projectIndicators} onImportComplete={() => navigateToView(null, 'project_home')} onAddDataPoint={handleAddDataPointRaw} />;
             case 'export_data':
@@ -1741,15 +1780,33 @@ const App: React.FC = () => {
                   />
                 );
             case 'generate_report':
-            case 'report_templates':
-            case 'export_visuals':
                 return (
                   <ReportGeneratorView
                     activeProject={activeProject}
                     projectIndicators={projectIndicators}
                     allDataPoints={dataPoints}
                     successStories={successStories}
+                    initialTemplatePreset={pendingReportTemplatePreset}
+                    onTemplatePresetConsumed={() => setPendingReportTemplatePreset(null)}
                     onOpenPdfStudio={() => navigateToView('pdf_studio', 'meal_workspace')}
+                  />
+                );
+            case 'report_templates':
+                return (
+                  <ReportTemplatesView
+                    activeProject={activeProject}
+                    onUseTemplate={(preset) => {
+                      setPendingReportTemplatePreset(preset);
+                      navigateToView('generate_report', 'analysis_reporting');
+                    }}
+                  />
+                );
+            case 'export_visuals':
+                return (
+                  <ExportVisualsView
+                    activeProject={activeProject}
+                    projectIndicators={projectIndicators}
+                    allDataPoints={dataPoints}
                   />
                 );
 
@@ -1822,8 +1879,14 @@ const App: React.FC = () => {
             case 'evaluation_management':
                 return <EvaluationManagementView activeProject={activeProject} projects={projects} onSelectProject={(pid) => handleSelectProject(pid, { stayInView: true })} />;
             case 'accountability_safeguarding':
-            case 'project_comments':
                 return <AccountabilityView activeProject={activeProject} />;
+            case 'project_comments':
+                return (
+                  <FeedbackToolView
+                    activeProject={activeProject}
+                    onNavigateView={(view) => navigateToView(view)}
+                  />
+                );
             case 'success_stories_repo':
                 return (
                   <SuccessStoriesRepoView 
@@ -1868,6 +1931,9 @@ const App: React.FC = () => {
                     indicators={projectIndicators}
                     dataPoints={dataPoints}
                     onOrganisationUpdated={(updatedOrg) => setCurrentOrganisation(updatedOrg)}
+                    onWorkspaceRestored={async () => {
+                      await initializeData();
+                    }}
                     onNavigateView={(view) => navigateToView(view)}
                   />
                 );

@@ -1,14 +1,20 @@
 import { describe, it, expect } from 'vitest';
 import {
   applySmartValidationDefaults,
+  clearSkippedAnswers,
+  computeQuestionnaireFlow,
   evaluateSkipLogic,
   evaluateSubmissionQualityFlags,
   flattenSubmissionsToCsv,
+  getGridValidationDetails,
+  getQuestionDirectory,
   haversineDistanceMeters,
+  resolveSectionNavigationAction,
   stripHiddenAnswers,
   validateFullSubmission,
   validateQuestionAnswer
 } from '../utils/questionnaireEngine';
+import { buildDataSheetPayload } from '../services/fieldStudioService';
 import {
   Questionnaire,
   QuestionnaireQuestion,
@@ -319,5 +325,306 @@ describe('Questionnaire Engine — Automated Quality & Fraud Flags', () => {
     expect(csv).toContain("'=HYPERLINK");
     expect(csv).toContain('Respondent Age');
     expect(csv).toContain('29');
+  });
+});
+
+describe('Questionnaire Engine — Google-Forms Option Routing & Early Termination', () => {
+  const buildBranchingQuestionnaire = (): Questionnaire => ({
+    id: 'q_branch',
+    projectId: 'proj_1',
+    title: 'Household Intake & Service Audit',
+    description: '',
+    status: 'active',
+    schema: {
+      sections: [
+        {
+          id: 'sec_consent',
+          title: 'Consent & Screening',
+          questions: [
+            {
+              id: 'q_consent',
+              key: 'consent',
+              label: 'Do you consent to this interview?',
+              type: 'single_choice',
+              required: true,
+              options: ['Yes', 'No', 'Jump Straight to Feedback'],
+              enableOptionRouting: true,
+              optionRouting: {
+                No: { action: 'end_early' },
+                'Jump Straight to Feedback': { action: 'section', targetId: 'sec_feedback' }
+              }
+            },
+            {
+              id: 'q_after_consent',
+              key: 'after_consent',
+              label: 'Household Head Name',
+              type: 'short_text',
+              required: true
+            }
+          ]
+        },
+        {
+          id: 'sec_demographics',
+          title: 'Demographics',
+          questions: [
+            {
+              id: 'q_members',
+              key: 'members',
+              label: 'Household Members',
+              type: 'number',
+              required: true
+            }
+          ]
+        },
+        {
+          id: 'sec_feedback',
+          title: 'Service Matrix',
+          questions: [
+            {
+              id: 'q_grid',
+              key: 'service_grid',
+              label: 'Service Feedback',
+              type: 'multiple_choice_grid',
+              required: false,
+              requireResponsePerRow: true,
+              limitOneResponsePerColumn: false,
+              allowMultiplePerRow: false,
+              gridRows: [
+                { id: 'r_staff', key: 'staff', label: 'Staff listened well' },
+                { id: 'r_wait', key: 'wait', label: 'Waiting time was reasonable' }
+              ],
+              gridColumns: ['Disagree', 'Neutral', 'Agree']
+            }
+          ]
+        }
+      ]
+    },
+    settings: {
+      capture_gps: false,
+      min_expected_seconds_per_question: 5,
+      flag_odd_hours: false,
+      allow_duplicate_gps: true
+    }
+  });
+
+  it('numbers questions cleanly across sections for condition & routing dropdowns', () => {
+    const q = buildBranchingQuestionnaire();
+    const dir = getQuestionDirectory(q.schema);
+    expect(dir.map(d => d.displayLabel)).toEqual([
+      'Q1 - Do you consent to this interview?',
+      'Q2 - Household Head Name',
+      'Q3 - Household Members',
+      'Q4 - Service Feedback'
+    ]);
+  });
+
+  it('triggers early termination, skips downstream required fields, auto-clears phantom answers, and exempts TOO_FAST', () => {
+    const q = buildBranchingQuestionnaire();
+
+    // Enumerator first entered Yes + filled Sec 2 & Sec 3, then went back & switched Consent -> No
+    const dirtyAnswers = {
+      q_consent: 'No',
+      q_after_consent: 'Jane Doe',
+      q_members: 4,
+      q_grid: { r_staff: 'Agree', r_wait: 'Agree' }
+    };
+
+    const flow = computeQuestionnaireFlow(q.schema, dirtyAnswers);
+    expect(flow.earlyTermination?.triggered).toBe(true);
+    expect(flow.visibleQuestions.map(item => item.id)).toEqual(['q_consent']);
+
+    const nav = resolveSectionNavigationAction(q.schema, 0, dirtyAnswers);
+    expect(nav.action).toBe('end_early');
+    expect(nav.nextSectionIndex).toBeNull();
+
+    // Skipped required questions (q_after_consent, q_members, q_grid) must NOT fail validation
+    const validation = validateFullSubmission(q.schema, dirtyAnswers);
+    expect(validation.valid).toBe(true);
+
+    // Auto-clearing removes all phantom answers from bypassed/terminated questions
+    const cleared = clearSkippedAnswers(q.schema, dirtyAnswers);
+    expect(cleared).toEqual({ q_consent: 'No' });
+
+    // Early-terminated 2-second screening interview must NOT be flagged TOO_FAST
+    const flags = evaluateSubmissionQualityFlags({
+      submission: {
+        id: 'sub_early_1',
+        questionnaireId: q.id,
+        projectId: q.projectId,
+        collectorName: 'Collector A',
+        answers: cleared,
+        startedAt: '2026-06-01T10:00:00Z',
+        submittedAt: '2026-06-01T10:00:02Z',
+        durationSeconds: 2,
+        collectedOffline: false,
+        reviewStatus: 'pending',
+        terminatedEarly: true,
+        terminationReason: flow.earlyTermination?.reason
+      },
+      questionnaire: q,
+      existingSubmissions: []
+    });
+    expect(flags.map(f => f.flagType)).not.toContain('TOO_FAST');
+  });
+
+  it('jumps directly from Section 1 to Section 3 and skips Section 2 cleanly', () => {
+    const q = buildBranchingQuestionnaire();
+    const answers = {
+      q_consent: 'Jump Straight to Feedback',
+      q_members: 99, // leftover from bypassed section 2
+      q_grid: { r_staff: 'Agree', r_wait: 'Neutral' }
+    };
+
+    const nav = resolveSectionNavigationAction(q.schema, 0, answers);
+    expect(nav.action).toBe('section');
+    expect(nav.nextSectionIndex).toBe(2);
+
+    const flow = computeQuestionnaireFlow(q.schema, answers);
+    expect(flow.visibleSectionIds.has('sec_demographics')).toBe(false);
+    expect(flow.visibleQuestionIds.has('q_members')).toBe(false);
+
+    // Required q_members in skipped Section 2 is exempt; grid in Section 3 passes
+    expect(validateFullSubmission(q.schema, answers).valid).toBe(true);
+    expect(clearSkippedAnswers(q.schema, answers).q_members).toBeUndefined();
+  });
+});
+
+describe('Questionnaire Engine — Multiple Choice Grid Validation, CSV & Data Sheet Expansion', () => {
+  const gridQuestion: QuestionnaireQuestion = {
+    id: 'q_grid_1',
+    key: 'facility_rating',
+    label: 'Facility Feedback',
+    type: 'multiple_choice_grid',
+    required: false,
+    requireResponsePerRow: true,
+    limitOneResponsePerColumn: true,
+    allowMultiplePerRow: false,
+    gridRows: [
+      { id: 'r1', key: 'cleanliness', label: 'Cleanliness' },
+      { id: 'r2', key: 'staff', label: 'Staff Courtesy' }
+    ],
+    gridColumns: ['Poor', 'Fair', 'Good']
+  };
+
+  it('validates requireResponsePerRow and limitOneResponsePerColumn per row & column', () => {
+    const missingRowRes = getGridValidationDetails(gridQuestion, { r1: 'Good' });
+    expect(missingRowRes.missingRowIds).toEqual(['r2']);
+    expect(missingRowRes.errors[0]).toContain('Staff Courtesy');
+
+    const duplicateColRes = getGridValidationDetails(gridQuestion, {
+      r1: 'Good',
+      r2: 'Good'
+    });
+    expect(duplicateColRes.duplicateColumns).toEqual(['Good']);
+    expect(validateQuestionAnswer(gridQuestion, { r1: 'Good', r2: 'Good' }).valid).toBe(false);
+
+    const validRes = validateQuestionAnswer(gridQuestion, { r1: 'Fair', r2: 'Good' });
+    expect(validRes.valid).toBe(true);
+  });
+
+  it('flattens Multiple Choice Grid rows into clean CSV and categorical Data Sheet columns without [object Object]', () => {
+    const multiGridQ: QuestionnaireQuestion = {
+      ...gridQuestion,
+      allowMultiplePerRow: true,
+      limitOneResponsePerColumn: false
+    };
+    const questionnaire: Questionnaire = {
+      id: 'q_csv_grid',
+      projectId: 'proj_1',
+      title: 'Clinic Survey',
+      description: '',
+      status: 'active',
+      schema: {
+        sections: [
+          {
+            id: 'sec_1',
+            title: 'Consent',
+            questions: [
+              {
+                id: 'q_consent',
+                key: 'consent',
+                label: 'Consent',
+                type: 'single_choice',
+                required: true,
+                options: ['Yes', 'No'],
+                enableOptionRouting: true,
+                optionRouting: { No: { action: 'end_early' } }
+              }
+            ]
+          },
+          {
+            id: 'sec_2',
+            title: 'Feedback',
+            questions: [multiGridQ]
+          }
+        ]
+      },
+      settings: {
+        capture_gps: false,
+        min_expected_seconds_per_question: 4,
+        flag_odd_hours: false,
+        allow_duplicate_gps: true
+      }
+    };
+
+    const fullSub: StudioFormSubmission = {
+      id: 'sub_grid_full',
+      questionnaireId: questionnaire.id,
+      projectId: questionnaire.projectId,
+      collectorName: 'Collector 1',
+      answers: {
+        q_consent: 'Yes',
+        q_grid_1: {
+          r1: ['Fair', 'Good'],
+          r2: 'Good'
+        }
+      },
+      startedAt: '2026-06-10T09:00:00Z',
+      submittedAt: '2026-06-10T09:02:00Z',
+      durationSeconds: 120,
+      collectedOffline: false,
+      reviewStatus: 'approved'
+    };
+
+    const earlySub: StudioFormSubmission = {
+      id: 'sub_grid_early',
+      questionnaireId: questionnaire.id,
+      projectId: questionnaire.projectId,
+      collectorName: 'Collector 2',
+      answers: {
+        q_consent: 'No'
+      },
+      startedAt: '2026-06-10T09:05:00Z',
+      submittedAt: '2026-06-10T09:05:04Z',
+      durationSeconds: 4,
+      collectedOffline: false,
+      reviewStatus: 'pending',
+      terminatedEarly: true,
+      terminationReason: 'Consent: No'
+    };
+
+    const csv = flattenSubmissionsToCsv(questionnaire, [fullSub, earlySub]);
+    expect(csv).toContain('Facility Feedback [Cleanliness]');
+    expect(csv).toContain('Facility Feedback [Staff Courtesy]');
+    expect(csv).toContain('Fair; Good');
+    expect(csv).toContain('Terminated Early');
+    expect(csv).toContain('Consent: No');
+    expect(csv).not.toContain('[object Object]');
+
+    const { columnsSchema, rowsData } = buildDataSheetPayload(questionnaire, [fullSub, earlySub]);
+    const cleanCol = columnsSchema.find(c => c.label === 'Facility Feedback [Cleanliness]');
+    const staffCol = columnsSchema.find(c => c.label === 'Facility Feedback [Staff Courtesy]');
+    expect(cleanCol?.type).toBe('categorical');
+    expect(staffCol?.type).toBe('categorical');
+
+    expect(rowsData[0][cleanCol!.key]).toBe('Fair; Good');
+    expect(rowsData[0][staffCol!.key]).toBe('Good');
+    expect(rowsData[0].terminated_early).toBe('No');
+
+    // Early terminated row leaves skipped grid columns blank
+    expect(rowsData[1][cleanCol!.key]).toBe('');
+    expect(rowsData[1][staffCol!.key]).toBe('');
+    expect(rowsData[1].terminated_early).toBe('Yes');
+    expect(rowsData[1].termination_reason).toBe('Consent: No');
   });
 });
