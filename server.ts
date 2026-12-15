@@ -2,9 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { createKoboRouter } from './server/koboRouter';
 import { createAiRouter } from './server/aiRouter';
-import { startKoboAutoSyncScheduler } from './server/koboCore';
 
 async function startServer() {
   const app = express();
@@ -14,8 +12,7 @@ async function startServer() {
   app.use(cors());
   app.use(express.json({ limit: '10mb' }));
 
-  // Mount server-side KoboToolbox and Gemini AI endpoints (secrets never leave backend)
-  app.use('/api/kobo', createKoboRouter());
+  // Mount server-side Gemini AI endpoints (secrets never leave backend).
   app.use('/api/ai', createAiRouter());
 
   app.get('/api/health', (_req, res) => {
@@ -38,7 +35,6 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[Mealos Analytica] Server listening on http://0.0.0.0:${PORT}`);
-    startKoboAutoSyncScheduler();
   });
 }
 

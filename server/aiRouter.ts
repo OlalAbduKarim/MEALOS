@@ -1,6 +1,6 @@
 import express from 'express';
 import { GoogleGenAI } from '@google/genai';
-import { createUserScopedSupabaseClient } from './koboCore';
+import { createUserScopedSupabaseClient } from './supabaseAuth';
 
 export const GEMINI_MODEL = 'gemini-4-hydrogen';
 const MAX_SERIALIZED_CONTEXT_CHARS = 32000;

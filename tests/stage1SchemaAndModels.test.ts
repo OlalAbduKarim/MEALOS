@@ -10,7 +10,6 @@ import {
   FormQuestionIndicatorLink,
   MealActivity,
   DocumentVersion,
-  KoboConnection,
   PdfExportConfig,
   RibbonTabId,
   FeatureViewType
@@ -28,12 +27,7 @@ describe('Stage 1 — Schema Migration, Relational Models & Pre-Migration Guards
       'form_question_indicator_links',
       'meal_activities',
       'document_versions',
-      'data_quality_assessments',
-      'kobo_connections',
-      'kobo_connection_secrets',
-      'kobo_project_links',
-      'kobo_form_links',
-      'kobo_sync_logs'
+      'data_quality_assessments'
     ];
     for (const table of requiredTables) {
       expect(migrationSql).toContain(`CREATE TABLE IF NOT EXISTS public.${table}`);
@@ -46,13 +40,10 @@ describe('Stage 1 — Schema Migration, Relational Models & Pre-Migration Guards
     expect(migrationSql).toContain("'meal-assets'");
   });
 
-  it('enforces RLS on every new table and isolates kobo_connection_secrets from client policies', () => {
+  it('enforces RLS on every new table in supabase_migrations_v2.sql', () => {
     expect(migrationSql).toContain('auth.uid()::text');
     expect(migrationSql).toContain('assigned_to_id::text = auth.uid()::text');
-    expect(migrationSql).toContain('kobo_connection_secrets: INTENTIONALLY NO CLIENT POLICIES');
-
-    // Ensure no CREATE POLICY targets kobo_connection_secrets
-    expect(migrationSql).not.toMatch(/CREATE POLICY\s+"[^"]+"\s+ON\s+public\.kobo_connection_secrets/i);
+    expect(migrationSql).toContain('ENABLE ROW LEVEL SECURITY');
   });
 
   it('detects PostgREST & PostgreSQL missing column/table errors for backward compatibility', () => {
@@ -72,7 +63,7 @@ describe('Stage 1 — Schema Migration, Relational Models & Pre-Migration Guards
       'programme_flow_map',
       'pdf_studio',
       'meal_activity_tracker',
-      'kobo_integration'
+      'form_builder'
     ];
     expect(tab).toBe('meal_workspace');
     expect(views).toHaveLength(5);
@@ -97,7 +88,7 @@ describe('Stage 1 — Schema Migration, Relational Models & Pre-Migration Guards
       targetValue: 1000,
       objectiveId: obj.id,
       frameworkLevel: 'outcome',
-      collectionMethod: 'Kobo Health Survey'
+      collectionMethod: 'Field Household Survey'
     };
 
     const fqLink: FormQuestionIndicatorLink = {
@@ -120,7 +111,7 @@ describe('Stage 1 — Schema Migration, Relational Models & Pre-Migration Guards
       submissionDate: '2026-10-01',
       data: { ifa_count: 120 },
       status: 'submitted',
-      externalSource: 'kobo',
+      externalSource: 'native',
       externalSubmissionId: '987654321',
       syncConflictStatus: 'none'
     };
@@ -132,8 +123,7 @@ describe('Stage 1 — Schema Migration, Relational Models & Pre-Migration Guards
       actualValue: 120,
       collectionDate: '2026-10-01',
       submissionId: sub.id,
-      koboSubmissionId: sub.externalSubmissionId,
-      sourceType: 'kobo'
+      sourceType: 'native_form'
     };
 
     const activity: MealActivity = {
@@ -166,21 +156,6 @@ describe('Stage 1 — Schema Migration, Relational Models & Pre-Migration Guards
       createdAt: '2026-10-01T10:00:00Z'
     };
 
-    const koboConn: KoboConnection = {
-      id: 'kobo_1',
-      organisationId: 'org_1',
-      serverUrl: 'https://kf.kobotoolbox.org',
-      serverType: 'global',
-      capabilities: {
-        supportsApiV2: true,
-        supportsProjectCreation: false,
-        supportsXlsFormExport: true,
-        supportsRestServices: true,
-        supportsSubmissionsPagination: true
-      },
-      status: 'connected'
-    };
-
     const pdfCfg: PdfExportConfig = {
       exportType: 'complete_project_dossier',
       organisationId: 'org_1',
@@ -191,7 +166,6 @@ describe('Stage 1 — Schema Migration, Relational Models & Pre-Migration Guards
     expect(fqLink.indicatorId).toBe(dp.indicatorId);
     expect(activity.projectId).toBe('proj_1');
     expect(version.versionNumber).toBe(1);
-    expect(koboConn.serverType).toBe('global');
     expect(pdfCfg.exportType).toBe('complete_project_dossier');
   });
 });

@@ -3,7 +3,6 @@ import {
   DataPoint,
   FeatureViewType,
   Indicator,
-  KoboConnection,
   Organisation,
   Project
 } from '../../types';
@@ -41,10 +40,6 @@ const SystemToolsView: React.FC<SystemToolsViewProps> = ({
   const [sector, setSector] = useState(organisation?.sector || '');
   const [savingOrg, setSavingOrg] = useState(false);
 
-  // API / Integration connections
-  const [koboConnections, setKoboConnections] = useState<KoboConnection[]>([]);
-  const [loadingKobo, setLoadingKobo] = useState(false);
-
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   useEffect(() => {
@@ -54,22 +49,6 @@ const SystemToolsView: React.FC<SystemToolsViewProps> = ({
     setDateFormat(organisation?.dateFormat || 'YYYY-MM-DD');
     setSector(organisation?.sector || '');
   }, [organisation]);
-
-  useEffect(() => {
-    if (mode !== 'api_management' || !organisation?.id) return;
-    let active = true;
-    setLoadingKobo(true);
-    mealApiClient.getKoboConnections(organisation.id).then(res => {
-      if (!active) return;
-      if (res.success && res.data) {
-        setKoboConnections(res.data);
-      }
-      setLoadingKobo(false);
-    });
-    return () => {
-      active = false;
-    };
-  }, [mode, organisation?.id]);
 
   const handleSaveLocalization = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -291,14 +270,14 @@ const SystemToolsView: React.FC<SystemToolsViewProps> = ({
           <div className="flex items-center gap-3">
             <CodeBracketIcon className="w-6 h-6 text-primary" />
             <div>
-              <h2 className="text-lg font-bold text-neutral-900">API & External Integrations</h2>
+              <h2 className="text-lg font-bold text-neutral-900">API &amp; Data Pipelines</h2>
               <p className="text-xs text-neutral-500">
-                Inspect connected KoboToolbox endpoints and jump to live data import/export pipelines.
+                Inspect workspace tenant identifiers and jump to data collection, sheets, and audit trails.
               </p>
             </div>
           </div>
-          <Button size="sm" variant="primary" onClick={() => onNavigateView('kobo_integration')}>
-            Configure KoboToolbox
+          <Button size="sm" variant="primary" onClick={() => onNavigateView('form_builder')}>
+            Open Questionnaire Studio
           </Button>
         </div>
 
@@ -316,33 +295,6 @@ const SystemToolsView: React.FC<SystemToolsViewProps> = ({
                 Audit Trail
               </Button>
             </div>
-          </div>
-
-          <div>
-            <h3 className="font-semibold text-neutral-800 mb-2">KoboToolbox Server Connections</h3>
-            {loadingKobo ? (
-              <p className="text-neutral-500">Loading connections...</p>
-            ) : koboConnections.length === 0 ? (
-              <div className="p-4 border border-neutral-200 rounded text-neutral-600">
-                No external KoboToolbox connections configured yet. Use <strong>Configure KoboToolbox</strong> above if you sync field forms with KoboCollect.
-              </div>
-            ) : (
-              <div className="divide-y divide-neutral-200 border border-neutral-200 rounded">
-                {koboConnections.map(conn => (
-                  <div key={conn.id} className="p-3 flex items-center justify-between gap-2">
-                    <div>
-                      <div className="font-semibold text-neutral-900">{conn.serverUrl}</div>
-                      <div className="text-neutral-500 font-mono">
-                        Type: {conn.serverType} · Account: {conn.accountUsername || 'Token Auth'}
-                      </div>
-                    </div>
-                    <span className={`px-2 py-0.5 rounded text-[11px] font-semibold uppercase ${conn.status === 'connected' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
-                      {conn.status}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
         </div>
       </div>

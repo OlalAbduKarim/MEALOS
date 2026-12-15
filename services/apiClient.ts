@@ -16,7 +16,7 @@ import {
   PaginatedResult, IndicatorDataType,
   ProjectObjective, FormQuestionIndicatorLink, MealActivity,
   DocumentVersion, DocumentVersionEntityType, DataQualityAssessmentRecord,
-  KoboConnection, KoboProjectLink, KoboFormLink, KoboSyncLog, WorkspaceOverviewMetrics,
+  WorkspaceOverviewMetrics,
   TocGraph, LogframeItem, ReportingPeriod, IndicatorEntry, Dataset, DatasetColumnSchema, DatasetRow,
   IndicatorDatasetMapping, DatasetAnomaly, DatasetAnomalyStatus
 } from '../types';
@@ -701,7 +701,6 @@ class MealApiClient {
       verificationStatus: d.verification_status,
       verifiedBy: d.verified_by,
       submissionId: d.submission_id || undefined,
-      koboSubmissionId: d.kobo_submission_id || undefined,
       sourceType: d.source_type || undefined,
       tags: rawTags,
       disaggregatedValues: d.disaggregated_values || {}
@@ -875,7 +874,6 @@ class MealApiClient {
       const extendedRow = {
         ...baseRow,
         submission_id: dataPoint.submissionId || null,
-        kobo_submission_id: dataPoint.koboSubmissionId || null,
         source_type: dataPoint.sourceType || (dataPoint.submissionId ? 'native_form' : 'manual')
       };
 
@@ -1622,13 +1620,25 @@ class MealApiClient {
         console.warn('[ApiClient] Supabase success stories error:', error.message);
         return { success: false, error: error.message };
       }
-      const mapped: SuccessStory[] = (data || []).map((d: any) => ({
-        id: d.id,
-        projectId: d.project_id,
-        title: d.title,
-        narrative: d.narrative || '',
-        dateAdded: d.date_added || new Date().toISOString().split('T')[0]
-      }));
+      const mapped: SuccessStory[] = (data || []).map((d: any) => {
+        const story: SuccessStory = {
+          id: d.id,
+          projectId: d.project_id,
+          title: d.title,
+          narrative: d.story_text || d.narrative || '',
+          dateAdded: d.date_added || new Date().toISOString().split('T')[0]
+        };
+        if (d.narrator_name) story.narratorName = d.narrator_name;
+        if (d.location_name) story.locationName = d.location_name;
+        if (d.gps_lat !== null && d.gps_lat !== undefined) story.gpsLat = Number(d.gps_lat);
+        if (d.gps_lng !== null && d.gps_lng !== undefined) story.gpsLng = Number(d.gps_lng);
+        if (Array.isArray(d.image_urls) && d.image_urls.length > 0) story.imageUrls = d.image_urls;
+        if (Array.isArray(d.audio_urls) && d.audio_urls.length > 0) story.audioUrls = d.audio_urls;
+        if (d.linked_submission_id) story.linkedSubmissionId = d.linked_submission_id;
+        if (d.captured_at) story.capturedAt = d.captured_at;
+        if (d.created_by) story.createdBy = d.created_by;
+        return story;
+      });
       return { success: true, data: mapped, source: 'supabase' };
     } catch (e: any) {
       console.warn('[ApiClient] Supabase success stories error:', e);
@@ -1641,14 +1651,52 @@ class MealApiClient {
       return { success: false, error: 'Supabase client is not configured.' };
     }
     try {
-      const row = {
+      const baseRow = {
         id: story.id,
         project_id: story.projectId,
         title: story.title,
         narrative: story.narrative,
         date_added: story.dateAdded || new Date().toISOString().split('T')[0]
       };
-      const { error } = await supabase.from('success_stories').upsert(row);
+      const hasExtendedFields = Boolean(
+        story.narratorName ||
+          story.locationName ||
+          (story.gpsLat !== undefined && story.gpsLat !== null) ||
+          (story.gpsLng !== undefined && story.gpsLng !== null) ||
+          (story.imageUrls && story.imageUrls.length > 0) ||
+          (story.audioUrls && story.audioUrls.length > 0) ||
+          story.linkedSubmissionId ||
+          story.capturedAt ||
+          story.createdBy
+      );
+
+      if (!hasExtendedFields) {
+        const { error } = await supabase.from('success_stories').upsert(baseRow);
+        if (error) {
+          console.error('[ApiClient] Supabase save story error:', error.message);
+          return { success: false, error: error.message };
+        }
+        return { success: true, data: story, source: 'supabase' };
+      }
+
+      const extendedRow = {
+        ...baseRow,
+        story_text: story.narrative,
+        narrator_name: story.narratorName || null,
+        location_name: story.locationName || null,
+        gps_lat: story.gpsLat ?? null,
+        gps_lng: story.gpsLng ?? null,
+        image_urls: Array.isArray(story.imageUrls) ? story.imageUrls : [],
+        audio_urls: Array.isArray(story.audioUrls) ? story.audioUrls : [],
+        linked_submission_id: story.linkedSubmissionId || null,
+        captured_at: story.capturedAt || new Date().toISOString(),
+        created_by: story.createdBy || null
+      };
+      let { error } = await supabase.from('success_stories').upsert(extendedRow);
+      if (error && isMissingColumnError(error)) {
+        const retry = await supabase.from('success_stories').upsert(baseRow);
+        error = retry.error;
+      }
       if (error) {
         console.error('[ApiClient] Supabase save story error:', error.message);
         return { success: false, error: error.message };
@@ -2138,7 +2186,7 @@ class MealApiClient {
         project_id: projectId,
         form_id: formId,
         question_id: f.id,
-        question_name: f.koboQuestionName || f.id,
+        question_name: f.questionName || f.id,
         question_label: f.label,
         indicator_id: f.mappedIndicatorId as string,
         aggregation_rule: 'latest'
@@ -2429,155 +2477,6 @@ class MealApiClient {
       return { success: true, data: record, source: 'supabase' };
     } catch (e: any) {
       return { success: false, error: e.message || 'Failed to save data quality assessment.' };
-    }
-  }
-
-  // ==================== KOBOTOOLBOX NON-SECRET METADATA (V2) ====================
-  async getKoboConnections(organisationId: string): Promise<ApiResponse<KoboConnection[]>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
-    try {
-      const { data, error } = await supabase
-        .from('kobo_connections')
-        .select('*')
-        .eq('organisation_id', organisationId)
-        .order('updated_at', { ascending: false });
-      if (error) {
-        if (isMissingTableError(error)) {
-          return { success: false, error: 'V2 migration required: run supabase_migrations_v2.sql to enable KoboToolbox integration.' };
-        }
-        return { success: false, error: error.message };
-      }
-      const mapped: KoboConnection[] = (data || []).map((d: any) => ({
-        id: d.id,
-        organisationId: d.organisation_id,
-        serverUrl: d.server_url,
-        serverType: d.server_type,
-        accountUsername: d.account_username || undefined,
-        capabilities: d.capabilities || {
-          supportsApiV2: true,
-          supportsProjectCreation: false,
-          supportsXlsFormExport: true,
-          supportsRestServices: true,
-          supportsSubmissionsPagination: true
-        },
-        status: d.status,
-        lastTestedAt: d.last_tested_at || undefined,
-        lastError: d.last_error || undefined,
-        createdBy: d.created_by || undefined,
-        createdAt: d.created_at,
-        updatedAt: d.updated_at
-      }));
-      return { success: true, data: mapped, source: 'supabase' };
-    } catch (e: any) {
-      return { success: false, error: e.message || 'Failed to load KoboToolbox connections.' };
-    }
-  }
-
-  async getKoboProjectLinks(organisationId: string, projectId?: string): Promise<ApiResponse<KoboProjectLink[]>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
-    try {
-      let q = supabase.from('kobo_project_links').select('*').eq('organisation_id', organisationId).order('created_at', { ascending: false });
-      if (projectId) q = q.eq('project_id', projectId);
-      const { data, error } = await q;
-      if (error) {
-        if (isMissingTableError(error)) return { success: true, data: [], source: 'supabase' };
-        return { success: false, error: error.message };
-      }
-      const mapped: KoboProjectLink[] = (data || []).map((d: any) => ({
-        id: d.id,
-        organisationId: d.organisation_id,
-        connectionId: d.connection_id,
-        projectId: d.project_id,
-        koboAssetUid: d.kobo_asset_uid,
-        koboProjectName: d.kobo_project_name,
-        deploymentStatus: d.deployment_status || 'draft',
-        deployedVersionId: d.deployed_version_id || undefined,
-        koboOwner: d.kobo_owner || undefined,
-        lastSyncedAt: d.last_synced_at || undefined,
-        metadata: d.metadata || {},
-        createdAt: d.created_at
-      }));
-      return { success: true, data: mapped, source: 'supabase' };
-    } catch (e: any) {
-      return { success: false, error: e.message || 'Failed to load Kobo project links.' };
-    }
-  }
-
-  async getKoboFormLinks(params: {
-    organisationId?: string;
-    projectId?: string;
-    formId?: string;
-  }): Promise<ApiResponse<KoboFormLink[]>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
-    try {
-      let q = supabase.from('kobo_form_links').select('*').order('updated_at', { ascending: false });
-      if (params.organisationId) q = q.eq('organisation_id', params.organisationId);
-      if (params.projectId) q = q.eq('project_id', params.projectId);
-      if (params.formId) q = q.eq('form_id', params.formId);
-      const { data, error } = await q;
-      if (error) {
-        if (isMissingTableError(error)) return { success: true, data: [], source: 'supabase' };
-        return { success: false, error: error.message };
-      }
-      const mapped: KoboFormLink[] = (data || []).map((d: any) => ({
-        id: d.id,
-        organisationId: d.organisation_id,
-        projectId: d.project_id,
-        formId: d.form_id,
-        connectionId: d.connection_id,
-        koboAssetUid: d.kobo_asset_uid,
-        koboVersionId: d.kobo_version_id || undefined,
-        deployedVersionNumber: Number(d.deployed_version_number) || 0,
-        deploymentStatus: d.deployment_status || 'draft',
-        enketoUrl: d.enketo_url || undefined,
-        kobocollectServerUrl: d.kobocollect_server_url || undefined,
-        syncEnabled: Boolean(d.sync_enabled),
-        autoSyncIntervalMinutes: Number(d.auto_sync_interval_minutes) || 0,
-        webhookUid: d.webhook_uid || undefined,
-        lastSubmissionSyncAt: d.last_submission_sync_at || undefined,
-        createdAt: d.created_at,
-        updatedAt: d.updated_at
-      }));
-      return { success: true, data: mapped, source: 'supabase' };
-    } catch (e: any) {
-      return { success: false, error: e.message || 'Failed to load Kobo form links.' };
-    }
-  }
-
-  async getKoboSyncLogs(organisationId: string, projectId?: string, limit = 50): Promise<ApiResponse<KoboSyncLog[]>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
-    try {
-      let q = supabase
-        .from('kobo_sync_logs')
-        .select('*')
-        .eq('organisation_id', organisationId)
-        .order('started_at', { ascending: false })
-        .limit(limit);
-      if (projectId) q = q.eq('project_id', projectId);
-      const { data, error } = await q;
-      if (error) {
-        if (isMissingTableError(error)) return { success: true, data: [], source: 'supabase' };
-        return { success: false, error: error.message };
-      }
-      const mapped: KoboSyncLog[] = (data || []).map((d: any) => ({
-        id: d.id,
-        organisationId: d.organisation_id,
-        projectId: d.project_id,
-        formLinkId: d.form_link_id || undefined,
-        syncMode: d.sync_mode,
-        status: d.status,
-        recordsFetched: Number(d.records_fetched) || 0,
-        recordsInserted: Number(d.records_inserted) || 0,
-        recordsSkippedDuplicate: Number(d.records_skipped_duplicate) || 0,
-        conflictsDetected: Number(d.conflicts_detected) || 0,
-        httpStatus: d.http_status || undefined,
-        errorMessage: d.error_message || undefined,
-        startedAt: d.started_at,
-        completedAt: d.completed_at || undefined
-      }));
-      return { success: true, data: mapped, source: 'supabase' };
-    } catch (e: any) {
-      return { success: false, error: e.message || 'Failed to load Kobo sync logs.' };
     }
   }
 

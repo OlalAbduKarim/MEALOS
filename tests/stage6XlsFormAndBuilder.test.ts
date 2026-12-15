@@ -19,7 +19,7 @@ describe('Stage 6: XLSForm Import/Export, Validation & Skip Logic', () => {
     fields: [
       {
         id: 'f_consent',
-        koboQuestionName: 'consent',
+        questionName: 'consent',
         label: 'Did the respondent provide informed consent?',
         fieldType: 'radio',
         required: true,
@@ -32,7 +32,7 @@ describe('Stage 6: XLSForm Import/Export, Validation & Skip Logic', () => {
       },
       {
         id: 'f_taps',
-        koboQuestionName: 'functional_taps',
+        questionName: 'functional_taps',
         label: 'Number of functional water taps',
         fieldType: 'number',
         required: true,
@@ -48,7 +48,7 @@ describe('Stage 6: XLSForm Import/Export, Validation & Skip Logic', () => {
       },
       {
         id: 'f_issues',
-        koboQuestionName: 'reported_issues',
+        questionName: 'reported_issues',
         label: 'Select any observed maintenance issues',
         fieldType: 'checkbox',
         required: false,
@@ -58,7 +58,7 @@ describe('Stage 6: XLSForm Import/Export, Validation & Skip Logic', () => {
       },
       {
         id: 'f_gps',
-        koboQuestionName: 'facility_gps',
+        questionName: 'facility_gps',
         label: 'Facility GPS Coordinates',
         fieldType: 'gps',
         required: false,
@@ -77,7 +77,7 @@ describe('Stage 6: XLSForm Import/Export, Validation & Skip Logic', () => {
     expect(parsed.fields).toHaveLength(4);
 
     const f0 = parsed.fields[0];
-    expect(f0.koboQuestionName).toBe('consent');
+    expect(f0.questionName).toBe('consent');
     expect(f0.fieldType).toBe('select');
     expect(f0.required).toBe(true);
     expect(f0.groupName).toBe('Consent & Identification');
@@ -86,7 +86,7 @@ describe('Stage 6: XLSForm Import/Export, Validation & Skip Logic', () => {
     expect(f0.translations?.Swahili).toBe('Je, mhojiwa ametoa idhini?');
 
     const f1 = parsed.fields[1];
-    expect(f1.koboQuestionName).toBe('functional_taps');
+    expect(f1.questionName).toBe('functional_taps');
     expect(f1.fieldType).toBe('number');
     expect(f1.groupName).toBe('Water Infrastructure');
     expect(f1.relevant).toBe("${consent} = 'Yes'");
@@ -120,8 +120,8 @@ describe('Stage 6: XLSForm Import/Export, Validation & Skip Logic', () => {
       ...sampleForm,
       title: '   ',
       fields: [
-        { id: '1', koboQuestionName: 'dup_var', label: 'Q1', fieldType: 'select', required: true, options: [] },
-        { id: '2', koboQuestionName: 'dup_var', label: '', fieldType: 'text', required: false }
+        { id: '1', questionName: 'dup_var', label: 'Q1', fieldType: 'select', required: true, options: [] },
+        { id: '2', questionName: 'dup_var', label: '', fieldType: 'text', required: false }
       ]
     };
     const invalidRes = validateFormForDeployment(brokenForm);

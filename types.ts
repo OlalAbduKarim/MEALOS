@@ -97,8 +97,7 @@ export interface DataPoint {
   verificationStatus?: 'draft' | 'under_review' | 'verified' | 'rejected';
   verifiedBy?: string;
   submissionId?: string;
-  koboSubmissionId?: string;
-  sourceType?: 'manual' | 'native_form' | 'kobo' | 'import' | 'offline_sync';
+  sourceType?: 'manual' | 'native_form' | 'import' | 'offline_sync';
   numerator?: number;
   denominator?: number;
   disaggregatedValues?: Record<string, number>;
@@ -120,7 +119,16 @@ export interface SuccessStory {
   title: string;
   narrative: string;
   dateAdded: string;
-  // Optional fields: tags?: string[]; relatedIndicatorIds?: string[]; imageUrl?: string;
+  narratorName?: string;
+  locationName?: string;
+  gpsLat?: number | null;
+  gpsLng?: number | null;
+  imageUrls?: string[];
+  audioUrls?: string[];
+  linkedSubmissionId?: string | null;
+  capturedAt?: string;
+  createdBy?: string | null;
+  pendingOfflineSync?: boolean;
 }
 
 export interface LessonLearned {
@@ -188,7 +196,6 @@ export type FeatureViewType =
   | 'programme_flow_map'
   | 'pdf_studio'
   | 'meal_activity_tracker'
-  | 'kobo_integration'
   | 'logframe_designer'
   | 'toc_designer'
   | 'results_framework_designer'
@@ -396,14 +403,14 @@ export interface FormField {
   minValue?: number;
   maxValue?: number;
   mappedIndicatorId?: string; // Links this field directly to an indicator
-  // XLSForm / KoboToolbox Extended Metadata
+  // XLSForm Extended Metadata
   groupName?: string;
   relevant?: string;
   constraintExpr?: string;
   constraintMessage?: string;
   choiceListName?: string;
   translations?: Record<string, string>;
-  koboQuestionName?: string;
+  questionName?: string;
 }
 
 export interface CollectionForm {
@@ -434,7 +441,7 @@ export interface FormSubmission {
   approvedAt?: string;
   gpsLocation?: { latitude: number; longitude: number; accuracy?: number };
   // External Integration & Deduplication Metadata
-  externalSource?: 'native' | 'kobo';
+  externalSource?: 'native' | 'external';
   externalSubmissionId?: string;
   externalVersionId?: string;
   rawPayload?: Record<string, any>;
@@ -554,7 +561,7 @@ export interface GeoSite {
   indicatorsMeasured: string[];
 }
 
-// ==================== V2 WORKSPACE, TRACKER, VERSIONING & KOBOTOOLBOX MODELS ====================
+// ==================== V2 WORKSPACE, TRACKER & VERSIONING MODELS ====================
 
 export type ObjectiveLevel = 'goal' | 'impact' | 'outcome' | 'output' | 'activity';
 
@@ -647,84 +654,6 @@ export interface DataQualityAssessmentRecord {
   reviewedBy?: string;
   reviewedAt?: string;
   createdAt?: string;
-}
-
-export type KoboServerType = 'global' | 'eu' | 'custom';
-
-export interface KoboServerCapabilities {
-  supportsApiV2: boolean;
-  supportsProjectCreation: boolean;
-  supportsXlsFormExport: boolean;
-  supportsRestServices: boolean;
-  supportsSubmissionsPagination: boolean;
-  detectedServerLabel?: string;
-}
-
-export interface KoboConnection {
-  id: string;
-  organisationId: string;
-  serverUrl: string;
-  serverType: KoboServerType;
-  accountUsername?: string;
-  capabilities: KoboServerCapabilities;
-  status: 'connected' | 'error' | 'disconnected';
-  lastTestedAt?: string;
-  lastError?: string;
-  createdBy?: string;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
-export interface KoboProjectLink {
-  id: string;
-  organisationId: string;
-  connectionId: string;
-  projectId: string;
-  koboAssetUid: string;
-  koboProjectName: string;
-  deploymentStatus: 'draft' | 'deployed' | 'archived' | string;
-  deployedVersionId?: string;
-  koboOwner?: string;
-  lastSyncedAt?: string;
-  metadata?: Record<string, any>;
-  createdAt?: string;
-}
-
-export interface KoboFormLink {
-  id: string;
-  organisationId: string;
-  projectId: string;
-  formId: string;
-  connectionId: string;
-  koboAssetUid: string;
-  koboVersionId?: string;
-  deployedVersionNumber: number;
-  deploymentStatus: 'draft' | 'deployed' | 'archived' | string;
-  enketoUrl?: string;
-  kobocollectServerUrl?: string;
-  syncEnabled: boolean;
-  autoSyncIntervalMinutes: number;
-  webhookUid?: string;
-  lastSubmissionSyncAt?: string;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
-export interface KoboSyncLog {
-  id: string;
-  organisationId: string;
-  projectId: string;
-  formLinkId?: string;
-  syncMode: 'manual' | 'scheduled' | 'webhook';
-  status: 'success' | 'partial' | 'failed';
-  recordsFetched: number;
-  recordsInserted: number;
-  recordsSkippedDuplicate: number;
-  conflictsDetected: number;
-  httpStatus?: number;
-  errorMessage?: string;
-  startedAt: string;
-  completedAt?: string;
 }
 
 export interface WorkspaceOverviewMetrics {
@@ -957,3 +886,163 @@ export interface IndicatorDatasetMapping {
   updatedAt?: string;
 }
 
+// ==================== V6 FIELD DATA COLLECTION & QUESTIONNAIRE STUDIO ====================
+
+export type QuestionnaireStatus = 'draft' | 'active' | 'archived';
+
+export type QuestionnaireQuestionType =
+  | 'short_text'
+  | 'long_text'
+  | 'number'
+  | 'decimal'
+  | 'age'
+  | 'year'
+  | 'date'
+  | 'email'
+  | 'phone'
+  | 'single_choice'
+  | 'multiple_choice'
+  | 'rating'
+  | 'gps'
+  | 'image'
+  | 'audio';
+
+export type SkipLogicOperator =
+  | 'equals'
+  | 'not_equals'
+  | 'contains'
+  | 'greater_than'
+  | 'less_than'
+  | 'is_answered'
+  | 'is_empty';
+
+export interface SkipLogicCondition {
+  id: string;
+  sourceQuestionId: string;
+  operator: SkipLogicOperator;
+  value?: string | number | boolean;
+}
+
+export interface SkipLogicGroup {
+  enabled: boolean;
+  matchType: 'all' | 'any';
+  conditions: SkipLogicCondition[];
+}
+
+export interface QuestionValidationRules {
+  minLength?: number;
+  maxLength?: number;
+  min?: number;
+  max?: number;
+  integerOnly?: boolean;
+  regexPattern?: string;
+  regexMessage?: string;
+  softWarningMin?: number;
+  softWarningMax?: number;
+  softWarningMessage?: string;
+  mustBeOnOrAfterQuestionId?: string;
+  mustBeOnOrBeforeQuestionId?: string;
+  smartRuleTag?: 'age' | 'year' | 'birth_year' | 'email' | 'phone' | 'percentage' | 'custom';
+}
+
+export interface QuestionnaireQuestion {
+  id: string;
+  key: string; // clean machine key for CSV/Data Sheets
+  label: string;
+  type: QuestionnaireQuestionType;
+  required: boolean;
+  helperText?: string;
+  placeholder?: string;
+  options?: string[]; // for single_choice / multiple_choice
+  displayVariant?: 'radio' | 'dropdown'; // for single_choice
+  ratingMax?: number; // default 5 for rating
+  validation?: QuestionValidationRules;
+  skipLogic?: SkipLogicGroup;
+  mappedIndicatorId?: string;
+}
+
+export interface QuestionnaireSection {
+  id: string;
+  title: string;
+  description?: string;
+  questions: QuestionnaireQuestion[];
+  skipLogic?: SkipLogicGroup;
+}
+
+export interface QuestionnaireSchema {
+  sections: QuestionnaireSection[];
+}
+
+export interface QuestionnaireSettings {
+  capture_gps: boolean;
+  min_expected_seconds_per_question: number;
+  flag_odd_hours: boolean;
+  odd_hours_start?: number; // 0-23, default 23
+  odd_hours_end?: number; // 0-23, default 5
+  allow_duplicate_gps: boolean;
+  gps_low_accuracy_threshold_meters?: number; // default 50
+  gps_cluster_radius_meters?: number; // default 15
+  gps_cluster_window_minutes?: number; // default 10
+  require_collector_name?: boolean;
+}
+
+export interface Questionnaire {
+  id: string;
+  projectId: string;
+  title: string;
+  description: string;
+  status: QuestionnaireStatus;
+  schema: QuestionnaireSchema;
+  settings: QuestionnaireSettings;
+  createdBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type SubmissionFlagType =
+  | 'TOO_FAST'
+  | 'GPS_MISSING'
+  | 'GPS_LOW_ACCURACY'
+  | 'GPS_DUPLICATE_CLUSTER'
+  | 'ODD_HOURS'
+  | 'STRAIGHT_LINING';
+
+export type SubmissionFlagSeverity = 'warning' | 'critical';
+
+export interface SubmissionFlag {
+  id: string;
+  submissionId: string;
+  flagType: SubmissionFlagType;
+  severity: SubmissionFlagSeverity;
+  message: string;
+  resolved: boolean;
+  createdAt?: string;
+}
+
+export type StudioSubmissionReviewStatus = 'pending' | 'approved' | 'flagged' | 'rejected';
+
+export interface GpsCoordinateAnswer {
+  lat: number;
+  lng: number;
+  accuracy?: number;
+  capturedAt?: string;
+}
+
+export interface StudioFormSubmission {
+  id: string;
+  questionnaireId: string;
+  projectId: string;
+  submittedBy?: string | null;
+  collectorName: string;
+  answers: Record<string, any>;
+  startedAt: string;
+  submittedAt: string;
+  durationSeconds: number;
+  gpsLat?: number | null;
+  gpsLng?: number | null;
+  gpsAccuracyMeters?: number | null;
+  collectedOffline: boolean;
+  syncedAt?: string | null;
+  reviewStatus: StudioSubmissionReviewStatus;
+  flags?: SubmissionFlag[];
+}

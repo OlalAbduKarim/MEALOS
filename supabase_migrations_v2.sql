@@ -1,5 +1,5 @@
 -- ====================================================================
--- MEAL INSIGHTS OS — V2 RELATIONAL, WORKSPACE, KOBO & VERSION MIGRATIONS
+-- MEAL INSIGHTS OS — V2 RELATIONAL, WORKSPACE & VERSION MIGRATIONS
 -- Run this script in the Supabase SQL Editor (Dashboard > SQL Editor)
 -- Prerequisites: supabase_schema.sql and least_privilege_rls.sql
 -- Safe to run multiple times (idempotent).
@@ -118,7 +118,7 @@ CREATE TABLE IF NOT EXISTS public.form_question_indicator_links (
   UNIQUE (form_id, question_id, indicator_id)
 );
 
--- Form Submissions: external Kobo metadata, raw payload preservation & deduplication
+-- Form Submissions: external metadata, raw payload preservation & deduplication
 ALTER TABLE public.form_submissions
   ADD COLUMN IF NOT EXISTS external_source TEXT DEFAULT 'native',
   ADD COLUMN IF NOT EXISTS external_submission_id TEXT,
@@ -134,7 +134,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_form_submissions_external_unique
 -- Data Points: persisted submission traceability & source classification
 ALTER TABLE public.data_points
   ADD COLUMN IF NOT EXISTS submission_id TEXT,
-  ADD COLUMN IF NOT EXISTS kobo_submission_id TEXT,
   ADD COLUMN IF NOT EXISTS source_type TEXT DEFAULT 'manual',
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 
@@ -232,90 +231,7 @@ CREATE TABLE IF NOT EXISTS public.data_quality_assessments (
 );
 
 -- --------------------------------------------------------------------
--- 3. KOBOTOOLBOX INTEGRATION TABLES (Server-Side Credential Isolation)
--- --------------------------------------------------------------------
-
-CREATE TABLE IF NOT EXISTS public.kobo_connections (
-  id TEXT PRIMARY KEY DEFAULT 'kobo_' || substring(uuid_generate_v4()::text, 1, 8),
-  organisation_id TEXT NOT NULL REFERENCES public.organisations(id) ON DELETE CASCADE,
-  server_url TEXT NOT NULL,
-  server_type TEXT NOT NULL DEFAULT 'global' CHECK (server_type IN ('global', 'eu', 'custom')),
-  account_username TEXT,
-  capabilities JSONB DEFAULT '{}'::jsonb,
-  status TEXT NOT NULL DEFAULT 'connected' CHECK (status IN ('connected', 'error', 'disconnected')),
-  last_tested_at TIMESTAMPTZ,
-  last_error TEXT,
-  created_by TEXT,
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW(),
-  UNIQUE (organisation_id, server_url)
-);
-
--- Strictly segregated server-only token store (NO client SELECT/INSERT/UPDATE/DELETE policies)
-CREATE TABLE IF NOT EXISTS public.kobo_connection_secrets (
-  connection_id TEXT PRIMARY KEY REFERENCES public.kobo_connections(id) ON DELETE CASCADE,
-  encrypted_token TEXT NOT NULL,
-  token_hint TEXT,
-  updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS public.kobo_project_links (
-  id TEXT PRIMARY KEY DEFAULT 'kproj_' || substring(uuid_generate_v4()::text, 1, 8),
-  organisation_id TEXT NOT NULL REFERENCES public.organisations(id) ON DELETE CASCADE,
-  connection_id TEXT NOT NULL REFERENCES public.kobo_connections(id) ON DELETE CASCADE,
-  project_id TEXT NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
-  kobo_asset_uid TEXT NOT NULL,
-  kobo_project_name TEXT NOT NULL,
-  deployment_status TEXT DEFAULT 'draft',
-  deployed_version_id TEXT,
-  kobo_owner TEXT,
-  last_synced_at TIMESTAMPTZ,
-  metadata JSONB DEFAULT '{}'::jsonb,
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  UNIQUE (organisation_id, kobo_asset_uid, project_id)
-);
-
-CREATE TABLE IF NOT EXISTS public.kobo_form_links (
-  id TEXT PRIMARY KEY DEFAULT 'kform_' || substring(uuid_generate_v4()::text, 1, 8),
-  organisation_id TEXT NOT NULL REFERENCES public.organisations(id) ON DELETE CASCADE,
-  project_id TEXT NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
-  form_id TEXT NOT NULL REFERENCES public.collection_forms(id) ON DELETE CASCADE,
-  connection_id TEXT NOT NULL REFERENCES public.kobo_connections(id) ON DELETE CASCADE,
-  kobo_asset_uid TEXT NOT NULL,
-  kobo_version_id TEXT,
-  deployed_version_number INT DEFAULT 0,
-  deployment_status TEXT DEFAULT 'draft',
-  enketo_url TEXT,
-  kobocollect_server_url TEXT,
-  sync_enabled BOOLEAN DEFAULT true,
-  auto_sync_interval_minutes INT DEFAULT 0,
-  webhook_uid TEXT,
-  webhook_secret_hash TEXT,
-  last_submission_sync_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW(),
-  UNIQUE (form_id, kobo_asset_uid)
-);
-
-CREATE TABLE IF NOT EXISTS public.kobo_sync_logs (
-  id TEXT PRIMARY KEY DEFAULT 'ksync_' || substring(uuid_generate_v4()::text, 1, 8),
-  organisation_id TEXT NOT NULL REFERENCES public.organisations(id) ON DELETE CASCADE,
-  project_id TEXT NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
-  form_link_id TEXT REFERENCES public.kobo_form_links(id) ON DELETE CASCADE,
-  sync_mode TEXT NOT NULL DEFAULT 'manual' CHECK (sync_mode IN ('manual', 'scheduled', 'webhook')),
-  status TEXT NOT NULL DEFAULT 'success' CHECK (status IN ('success', 'partial', 'failed')),
-  records_fetched INT DEFAULT 0,
-  records_inserted INT DEFAULT 0,
-  records_skipped_duplicate INT DEFAULT 0,
-  conflicts_detected INT DEFAULT 0,
-  http_status INT,
-  error_message TEXT,
-  started_at TIMESTAMPTZ DEFAULT NOW(),
-  completed_at TIMESTAMPTZ
-);
-
--- --------------------------------------------------------------------
--- 4. ROW LEVEL SECURITY POLICIES ON ALL NEW TABLES
+-- 3. ROW LEVEL SECURITY POLICIES ON ALL NEW TABLES
 -- --------------------------------------------------------------------
 
 DO $$
@@ -329,12 +245,7 @@ BEGIN
       'form_question_indicator_links',
       'meal_activities',
       'document_versions',
-      'data_quality_assessments',
-      'kobo_connections',
-      'kobo_connection_secrets',
-      'kobo_project_links',
-      'kobo_form_links',
-      'kobo_sync_logs'
+      'data_quality_assessments'
     ])
   LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl);
@@ -446,70 +357,8 @@ CREATE POLICY "dqa_write" ON public.data_quality_assessments
     AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager', 'reviewer')
   );
 
--- kobo_connections (metadata readable by org members; mutations by admins/MEAL leads or Edge Functions)
-CREATE POLICY "kobo_conn_select" ON public.kobo_connections
-  FOR SELECT TO authenticated
-  USING (organisation_id = public.v2_current_user_org_id() OR public.v2_current_user_role() = 'platform_admin');
-
-CREATE POLICY "kobo_conn_admin_write" ON public.kobo_connections
-  FOR ALL TO authenticated
-  USING (
-    (organisation_id = public.v2_current_user_org_id() AND public.v2_current_user_role() IN ('org_admin', 'platform_admin'))
-    OR public.v2_current_user_role() = 'platform_admin'
-  )
-  WITH CHECK (
-    (organisation_id = public.v2_current_user_org_id() AND public.v2_current_user_role() IN ('org_admin', 'platform_admin'))
-    OR public.v2_current_user_role() = 'platform_admin'
-  );
-
--- kobo_connection_secrets: INTENTIONALLY NO CLIENT POLICIES (service_role only)
-
--- kobo_project_links
-CREATE POLICY "kobo_proj_select" ON public.kobo_project_links
-  FOR SELECT TO authenticated
-  USING (public.v2_can_access_project(project_id));
-
-CREATE POLICY "kobo_proj_write" ON public.kobo_project_links
-  FOR ALL TO authenticated
-  USING (
-    public.v2_can_access_project(project_id)
-    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
-  )
-  WITH CHECK (
-    public.v2_can_access_project(project_id)
-    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
-  );
-
--- kobo_form_links
-CREATE POLICY "kobo_form_select" ON public.kobo_form_links
-  FOR SELECT TO authenticated
-  USING (public.v2_can_access_project(project_id));
-
-CREATE POLICY "kobo_form_write" ON public.kobo_form_links
-  FOR ALL TO authenticated
-  USING (
-    public.v2_can_access_project(project_id)
-    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
-  )
-  WITH CHECK (
-    public.v2_can_access_project(project_id)
-    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager')
-  );
-
--- kobo_sync_logs
-CREATE POLICY "kobo_sync_logs_select" ON public.kobo_sync_logs
-  FOR SELECT TO authenticated
-  USING (public.v2_can_access_project(project_id));
-
-CREATE POLICY "kobo_sync_logs_insert" ON public.kobo_sync_logs
-  FOR INSERT TO authenticated
-  WITH CHECK (
-    public.v2_can_access_project(project_id)
-    AND public.v2_current_user_role() IN ('platform_admin', 'org_admin', 'meal_officer', 'project_manager', 'reviewer')
-  );
-
 -- --------------------------------------------------------------------
--- 5. SUPABASE STORAGE BUCKET FOR ORGANISATION LOGOS & EVALUATION FILES
+-- 4. SUPABASE STORAGE BUCKET FOR ORGANISATION LOGOS & EVALUATION FILES
 -- --------------------------------------------------------------------
 INSERT INTO storage.buckets (id, name, public)
 VALUES ('meal-assets', 'meal-assets', true)

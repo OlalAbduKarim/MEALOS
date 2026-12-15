@@ -60,10 +60,12 @@ import MealWorkspaceView from './components/features/MealWorkspaceView';
 import MealActivityTrackerView from './components/features/MealActivityTrackerView';
 import ProgrammeFlowMapView from './components/features/ProgrammeFlowMapView';
 import PdfExportStudioView from './components/features/PdfExportStudioView';
-import KoboIntegrationView from './components/features/KoboIntegrationView';
 import DataPeriodTrackingView from './components/features/DataPeriodTrackingView';
 import DatasetsWorkspaceView from './components/features/DatasetsWorkspaceView';
 import StatisticalAnalysisView from './components/features/StatisticalAnalysisView';
+import { QuestionnaireStudioView } from './components/features/QuestionnaireStudioView';
+import { OfflineSyncStatusBar } from './components/ui/OfflineSyncStatusBar';
+import { PWAInstallButton } from './components/ui/PWAInstallButton';
 import { recordDocumentVersion } from './services/versionService';
 import { AuthModal, AuthModalMode } from './components/auth/AuthModal';
 import { accessControl } from './services/authService';
@@ -76,7 +78,6 @@ const GLOBAL_VIEWS: FeatureViewType[] = [
   'programme_flow_map',
   'pdf_studio',
   'meal_activity_tracker',
-  'kobo_integration',
   'indicator_library', 
   'manage_users', 
   'manage_roles', 
@@ -1243,7 +1244,6 @@ const App: React.FC = () => {
             id: 'g_system_access_home', title: 'System Admin',
              buttons: [
                 { id: 'b_admin_users_home', label: 'Users & Roles', icon: <UsersIcon className="w-5 h-5 mb-1"/>, onClick: () => navigateToView('manage_users', 'admin'), tooltip: 'Manage system users and roles (Admin)' },
-                { id: 'b_admin_kobo_home', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600"/>, onClick: () => navigateToView('kobo_integration', 'meal_workspace'), tooltip: 'KoboToolbox & KoboCollect Integration Settings' },
              ]
          }] : [])
       ]
@@ -1258,7 +1258,6 @@ const App: React.FC = () => {
             { id: 'b_mw_flow_home', label: 'Flow Map', icon: <ShareIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: () => navigateToView('programme_flow_map', 'meal_workspace'), tooltip: 'Interactive Programme Flow Map' },
             { id: 'b_mw_pdf_home', label: 'PDF Studio', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: () => navigateToView('pdf_studio', 'meal_workspace'), tooltip: 'Professional PDF Dossier & Report Generator' },
             { id: 'b_mw_tracker_home', label: 'Activity Tracker', icon: <CalendarIcon className="w-5 h-5 mb-1 text-amber-600"/>, onClick: () => navigateToView('meal_activity_tracker', 'task_project_management'), tooltip: 'MEAL Activity Scheduler & Calendar' },
-            { id: 'b_mw_kobo_home', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600"/>, onClick: () => navigateToView('kobo_integration', 'meal_workspace'), tooltip: 'KoboToolbox & KoboCollect Integration' },
           ]
         }
       ]
@@ -1283,7 +1282,6 @@ const App: React.FC = () => {
               { id: 'b_mw_flow', label: 'Flow Map', icon: <ShareIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('programme_flow_map', 'meal_workspace'), tooltip: 'Interactive Visual Programme Flow Diagram' },
               { id: 'b_mw_pdf', label: 'PDF Export', icon: <DocumentReportIcon className="w-5 h-5 mb-1 text-indigo-600"/>, onClick: createViewSetter('pdf_studio', 'meal_workspace'), tooltip: 'Export Professional Dossiers, Frameworks & Reports to PDF' },
               { id: 'b_mw_activities', label: 'Activity Tracker', icon: <CalendarIcon className="w-5 h-5 mb-1 text-amber-600"/>, onClick: createViewSetter('meal_activity_tracker', 'task_project_management'), tooltip: 'MEAL Activity Tracker & Calendar' },
-              { id: 'b_mw_kobo', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600"/>, onClick: createViewSetter('kobo_integration', 'meal_workspace'), tooltip: 'KoboToolbox & KoboCollect Integration' },
             ]
           }
         ]
@@ -1341,12 +1339,12 @@ const App: React.FC = () => {
             ]
           },
           {
-            id: 'g_dm_collection_forms', title: 'Data Collection',
+            id: 'g_dm_collection_forms', title: 'Field Data Studio',
             buttons: [
-              { id: 'b_dm_form_builder', label: 'Form Builder', icon: <PencilAltIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('form_builder', 'data_management'), tooltip: 'Design data collection forms' },
-              { id: 'b_dm_submissions_queue', label: 'Submissions', icon: <ShieldCheckIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('form_submissions', 'data_management'), tooltip: 'Review and approve field submissions' },
+              { id: 'b_dm_form_builder', label: 'Form Studio', icon: <PencilAltIcon className="w-5 h-5 mb-1 text-primary"/>, onClick: createViewSetter('form_builder', 'data_management'), tooltip: 'Split-pane Questionnaire Designer with Skip Logic & Smart Validations' },
+              { id: 'b_dm_mobile_sync', label: 'Field Collect', icon: <DevicePhoneMobileIcon className="w-5 h-5 mb-1 text-emerald-600"/>, onClick: createViewSetter('mobile_app_sync', 'data_management'), tooltip: 'Offline/Online Field Collection with GPS, Audio & Photos' },
+              { id: 'b_dm_submissions_queue', label: 'Collection Dash', icon: <ShieldCheckIcon className="w-5 h-5 mb-1 text-amber-600"/>, onClick: createViewSetter('form_submissions', 'data_management'), tooltip: 'Quality Flags, Submission Audit, CSV Export & Data Sheet Sync' },
               { id: 'b_dm_form_templates', label: 'Form Templates', icon: <DocumentDuplicateIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('form_templates', 'data_management'), tooltip: 'Use preloaded standard templates' },
-              { id: 'b_dm_mobile_sync', label: 'Mobile/Offline', icon: <DevicePhoneMobileIcon className="w-5 h-5 mb-1"/>, onClick: createViewSetter('mobile_app_sync', 'data_management'), tooltip: 'Mobile data collection settings' },
             ]
           },
           {
@@ -1452,8 +1450,7 @@ const App: React.FC = () => {
                 id: 'g_admin_system_integrations', title: 'System & Integrations',
                 buttons: [ 
                     { id: 'b_admin_localization', label: 'Localization', icon: <GlobeAltIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('localization_settings', 'admin'), tooltip: 'Organisation currency, date format, and localization settings' },
-                    { id: 'b_admin_api_mgt', label: 'API Management', icon: <CodeBracketIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('api_management', 'admin'), tooltip: 'Manage API & KoboToolbox integration access' },
-                    { id: 'b_admin_kobo_proj', label: 'KoboToolbox', icon: <GlobeAltIcon className="w-5 h-5 mb-1 text-sky-600" />, onClick: createViewSetter('kobo_integration', 'meal_workspace'), tooltip: 'KoboToolbox & KoboCollect Integration Settings' },
+                    { id: 'b_admin_api_mgt', label: 'API Management', icon: <CodeBracketIcon className="w-5 h-5 mb-1" />, onClick: createViewSetter('api_management', 'admin'), tooltip: 'Manage API & external integration access' },
                 ]
             }
         ]
@@ -1680,25 +1677,15 @@ const App: React.FC = () => {
                     activeProject={activeProject}
                   />
                 );
-            case 'kobo_integration':
-                return (
-                  <KoboIntegrationView
-                    organisation={currentOrganisation}
-                    projects={projects}
-                    activeProject={activeProject}
-                    onSelectProject={(pid) => handleSelectProject(pid, { stayInView: true })}
-                    onNavigateView={(view) => navigateToView(view)}
-                  />
-                );
-            // Data Lifecycle & Collection
+            // Data Lifecycle & Field Questionnaire Studio
             case 'form_builder':
-                return <FormBuilderView activeProject={activeProject} projectIndicators={projectIndicators} onNavigateToSubmissions={() => navigateToView('form_submissions', 'data_management')} />;
+                return <QuestionnaireStudioView activeProject={activeProject} initialSubTab="design" onNavigateView={(view) => navigateToView(view)} />;
             case 'form_submissions':
-                return <FormSubmissionsView activeProject={activeProject} projectIndicators={projectIndicators} onAddDataPoint={handleAddDataPointRaw} />;
+                return <QuestionnaireStudioView activeProject={activeProject} initialSubTab="dashboard" onNavigateView={(view) => navigateToView(view)} />;
             case 'form_templates':
                 return <FormTemplatesView activeProject={activeProject} onUseTemplateComplete={() => navigateToView('form_builder', 'data_management')} />;
             case 'mobile_app_sync':
-                return <MobileAppSyncView activeProject={activeProject} />;
+                return <QuestionnaireStudioView activeProject={activeProject} initialSubTab="collect" onNavigateView={(view) => navigateToView(view)} />;
             case 'import_data':
                 return <ImportDataView activeProject={activeProject} projectIndicators={projectIndicators} onImportComplete={() => navigateToView(null, 'project_home')} onAddDataPoint={handleAddDataPointRaw} />;
             case 'export_data':
@@ -1844,7 +1831,12 @@ const App: React.FC = () => {
                     activeProjectName={activeProject!.name} 
                     activeProjectId={activeProject!.id}
                     onOpenModal={(type, data) => handleOpenModal(type, data)}
-                    onDeleteStory={handleDeleteSuccessStory} 
+                    onDeleteStory={handleDeleteSuccessStory}
+                    onStoriesSynced={async () => {
+                      if (!activeProject?.id) return;
+                      const res = await mealApiClient.getSuccessStories(activeProject.id);
+                      if (res.success && res.data) setSuccessStories(res.data);
+                    }}
                   />
                 );
             case 'lessons_learned_tracker':
@@ -2045,7 +2037,9 @@ const App: React.FC = () => {
             )}
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <OfflineSyncStatusBar projectId={activeProject?.id} />
+          <PWAInstallButton />
           {/* User Session & Role Controls */}
           {currentUser ? (
             <div className="flex items-center gap-2">

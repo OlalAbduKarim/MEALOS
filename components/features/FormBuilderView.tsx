@@ -5,9 +5,7 @@ import {
   CollectionForm,
   FormField,
   FormFieldType,
-  FormSubmission,
-  KoboConnection,
-  KoboFormLink
+  FormSubmission
 } from '../../types';
 import {
   PlusIcon,
@@ -16,8 +14,7 @@ import {
   ClipboardListIcon,
   DevicePhoneMobileIcon,
   DownloadIcon,
-  ArrowUpTrayIcon,
-  GlobeAltIcon
+  ArrowUpTrayIcon
 } from '../../constants';
 import Button from '../ui/Button';
 import Card from '../ui/Card';
@@ -26,11 +23,9 @@ import { accessControl } from '../../services/authService';
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges';
 import { recordDocumentVersion } from '../../services/versionService';
 import DocumentVersionHistoryDrawer from '../ui/DocumentVersionHistoryDrawer';
-import { koboClient } from '../../services/koboClient';
 import {
   parseXlsFormWorkbook,
   exportFormToXlsFormWorkbook,
-  validateFormForDeployment,
   evaluateRelevantExpression
 } from '../../utils/xlsformUtils';
 
@@ -65,8 +60,6 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
 
   const [forms, setForms] = useState<CollectionForm[]>([]);
   const [submissionsCountMap, setSubmissionsCountMap] = useState<Record<string, number>>({});
-  const [koboConnections, setKoboConnections] = useState<KoboConnection[]>([]);
-  const [koboFormLinks, setKoboFormLinks] = useState<KoboFormLink[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -102,24 +95,14 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
   // Version History Drawer state
   const [historyForm, setHistoryForm] = useState<CollectionForm | null>(null);
 
-  // Kobo Deployment Modal state
-  const [deployTargetForm, setDeployTargetForm] = useState<CollectionForm | null>(null);
-  const [deployConnId, setDeployConnId] = useState<string>('');
-  const [deployConfirmOverwrite, setDeployConfirmOverwrite] = useState(false);
-  const [deployValidation, setDeployValidation] = useState<{ valid: boolean; errors: string[]; warnings: string[] } | null>(null);
-  const [isDeploying, setIsDeploying] = useState(false);
-
   const loadForms = useCallback(async () => {
     if (!activeProject?.id) return;
     setIsLoading(true);
     setError(null);
     try {
-      const orgId = activeProject.organisationId || accessControl.getCurrentUser().organisationId || '';
-      const [formsRes, countsRes, koboLinkRes, koboConnRes] = await Promise.all([
+      const [formsRes, countsRes] = await Promise.all([
         mealApiClient.getCollectionForms(activeProject.id),
-        mealApiClient.getCollectionFormSubmissionCounts(activeProject.id),
-        mealApiClient.getKoboFormLinks({ projectId: activeProject.id }),
-        orgId ? mealApiClient.getKoboConnections(orgId) : Promise.resolve({ success: true, data: [] as KoboConnection[] })
+        mealApiClient.getCollectionFormSubmissionCounts(activeProject.id)
       ]);
 
       if (formsRes.error) {
@@ -131,18 +114,12 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
       if (countsRes.data) {
         setSubmissionsCountMap(countsRes.data);
       }
-      setKoboFormLinks(koboLinkRes.data || []);
-      const activeConns = (koboConnRes.data || []).filter(c => c.status === 'connected');
-      setKoboConnections(activeConns);
-      if (activeConns.length > 0 && !deployConnId) {
-        setDeployConnId(activeConns[0].id);
-      }
     } catch (err: any) {
       setError(err.message || 'Error querying database collection forms.');
     } finally {
       setIsLoading(false);
     }
-  }, [activeProject?.id, activeProject?.organisationId, deployConnId]);
+  }, [activeProject?.id]);
 
   useEffect(() => {
     loadForms();
@@ -167,7 +144,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
       fields: [
         {
           id: `f_${Date.now()}_1`,
-          koboQuestionName: 'respondent_id',
+          questionName: 'respondent_id',
           label: 'Primary Respondent / Facility Name',
           fieldType: 'text',
           required: true,
@@ -176,7 +153,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
         },
         {
           id: `f_${Date.now()}_2`,
-          koboQuestionName: 'collection_date',
+          questionName: 'collection_date',
           label: 'Data Collection Date',
           fieldType: 'date',
           required: true,
@@ -342,7 +319,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
     setNewLangText('');
     setFieldDraft({
       id: `f_${Date.now()}`,
-      koboQuestionName: `q_${(editingForm?.fields.length || 0) + 1}`,
+      questionName: `q_${(editingForm?.fields.length || 0) + 1}`,
       label: '',
       fieldType: 'text',
       required: false,
@@ -390,47 +367,6 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
     });
     setNewLangCode('');
     setNewLangText('');
-  };
-
-  // Deployment workflow (Module 4D)
-  const openDeployModal = (form: CollectionForm) => {
-    const val = validateFormForDeployment(form);
-    const existingLink = koboFormLinks.find(l => l.formId === form.id);
-    setDeployValidation(val);
-    setDeployConfirmOverwrite(false);
-    if (existingLink?.connectionId) {
-      setDeployConnId(existingLink.connectionId);
-    }
-    setDeployTargetForm(form);
-  };
-
-  const handleExecuteDeploy = async () => {
-    if (!deployTargetForm || !activeProject || !deployConnId) return;
-    setError(null);
-    setNotice(null);
-    setIsDeploying(true);
-    try {
-      const res = await koboClient.deployForm({
-        connectionId: deployConnId,
-        projectId: activeProject.id,
-        form: deployTargetForm,
-        confirmOverwrite: deployConfirmOverwrite
-      });
-      if (!res.success) {
-        if (res.requiresOverwriteConfirmation) {
-          setDeployConfirmOverwrite(true);
-          setError('Existing KoboToolbox deployment found. Tick overwrite confirmation to deploy the updated version.');
-        } else {
-          setError(res.error || 'Deployment to KoboToolbox failed.');
-        }
-      } else {
-        setNotice(`Form "${deployTargetForm.title}" deployed to KoboToolbox successfully.`);
-        setDeployTargetForm(null);
-        await loadForms();
-      }
-    } finally {
-      setIsDeploying(false);
-    }
   };
 
   // Live Collection Runner
@@ -561,7 +497,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
             <div>
               <h2 className="text-xl font-bold text-neutral-800">Data Collection Form &amp; XLSForm Designer</h2>
               <p className="text-xs text-neutral-500">
-                Design forms with groups, skip logic, multi-language labels, XLSForm import/export, indicator linking, and KoboToolbox deployment.
+                Design forms with groups, skip logic, multi-language labels, XLSForm import/export, and indicator linking.
               </p>
             </div>
           </div>
@@ -620,8 +556,6 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
           {forms.map(form => {
             const submissionsCount = submissionsCountMap[form.id] || 0;
             const statusColor = form.status === 'published' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800';
-            const koboLink = koboFormLinks.find(l => l.formId === form.id);
-            const hasVersionChange = Boolean(koboLink && form.version > (koboLink.deployedVersionNumber || 0));
 
             return (
               <Card key={form.id} className="flex flex-col justify-between hover:shadow-md transition">
@@ -631,20 +565,9 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                       <span className={`px-2 py-0.5 rounded text-xs font-semibold uppercase tracking-wider ${statusColor}`}>
                         {form.status}
                       </span>
-                      {koboLink && (
-                        <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-sky-100 text-sky-800">
-                          Kobo: {koboLink.deploymentStatus} (v{koboLink.deployedVersionNumber})
-                        </span>
-                      )}
                     </div>
                     <span className="text-xs font-mono text-neutral-500">v{form.version}</span>
                   </div>
-
-                  {hasVersionChange && (
-                    <div className="mb-2 px-2 py-1 bg-amber-50 border border-amber-200 rounded text-[11px] text-amber-800">
-                      Local form v{form.version} has undeployed changes vs. Kobo v{koboLink?.deployedVersionNumber}.
-                    </div>
-                  )}
 
                   <h3 className="text-lg font-bold text-neutral-800 mb-1">{form.title}</h3>
                   <p className="text-xs text-neutral-500 line-clamp-2 mb-4">{form.description}</p>
@@ -726,16 +649,6 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                     >
                       Versions
                     </button>
-                    {canDesignForms && (
-                      <button
-                        type="button"
-                        onClick={() => openDeployModal(form)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 font-semibold cursor-pointer"
-                      >
-                        <GlobeAltIcon className="w-3.5 h-3.5" />
-                        {koboLink ? 'Redeploy Kobo' : 'Deploy Kobo'}
-                      </button>
-                    )}
                   </div>
                 </div>
               </Card>
@@ -860,7 +773,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                           </p>
                           <p className="text-xs text-neutral-500 flex flex-wrap gap-2">
                             <span>Type: <strong className="capitalize">{field.fieldType}</strong></span>
-                            {field.koboQuestionName && <span className="font-mono">var: {field.koboQuestionName}</span>}
+                            {field.questionName && <span className="font-mono">var: {field.questionName}</span>}
                             {field.relevant && <span className="text-amber-700">Skip: {field.relevant}</span>}
                             {field.mappedIndicatorId && <span className="text-primary font-medium">Mapped to Indicator</span>}
                           </p>
@@ -945,8 +858,8 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                 <input
                   type="text"
                   className="w-full px-3 py-2 border border-neutral-300 rounded text-xs font-mono"
-                  value={fieldDraft.koboQuestionName || ''}
-                  onChange={(e) => setFieldDraft({ ...fieldDraft, koboQuestionName: e.target.value.replace(/[^a-zA-Z0-9_]/g, '_') })}
+                  value={fieldDraft.questionName || ''}
+                  onChange={(e) => setFieldDraft({ ...fieldDraft, questionName: e.target.value.replace(/[^a-zA-Z0-9_]/g, '_') })}
                   placeholder="e.g., hh_water_points"
                 />
               </div>
@@ -1204,95 +1117,6 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                   </div>
                 );
               })}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* KoboToolbox Deployment Modal */}
-      {deployTargetForm && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl max-w-lg w-full p-6 space-y-4">
-            <h3 className="text-base font-bold text-neutral-900">
-              Deploy Questionnaire to KoboToolbox
-            </h3>
-            <p className="text-xs text-neutral-600">
-              Form: <strong>{deployTargetForm.title}</strong> (Version v{deployTargetForm.version})
-            </p>
-
-            {deployValidation && (
-              <div className="space-y-2 text-xs">
-                {deployValidation.errors.length > 0 && (
-                  <div className="p-2.5 bg-rose-50 border border-rose-200 rounded text-rose-800 space-y-1">
-                    <div className="font-bold">Validation Errors (Fix before deploying):</div>
-                    {deployValidation.errors.map((errMsg, i) => <div key={i}>• {errMsg}</div>)}
-                  </div>
-                )}
-                {deployValidation.warnings.length > 0 && (
-                  <div className="p-2.5 bg-amber-50 border border-amber-200 rounded text-amber-800 space-y-1">
-                    <div className="font-bold">Warnings:</div>
-                    {deployValidation.warnings.map((wMsg, i) => <div key={i}>• {wMsg}</div>)}
-                  </div>
-                )}
-                {deployValidation.errors.length === 0 && (
-                  <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded text-emerald-800">
-                    Form structure validated ({deployTargetForm.fields.length} questions ready for Kobo KPI v2 deployment).
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-semibold text-neutral-700 mb-1">Target Connected Kobo Server</label>
-              {koboConnections.length === 0 ? (
-                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900">
-                  No active KoboToolbox connection found. Connect your organisation&apos;s KoboToolbox account in MEAL Workspace → KoboToolbox first.
-                </div>
-              ) : (
-                <select
-                  value={deployConnId}
-                  onChange={(e) => setDeployConnId(e.target.value)}
-                  className="w-full px-3 py-2 border border-neutral-300 rounded text-xs bg-white"
-                >
-                  {koboConnections.map(c => (
-                    <option key={c.id} value={c.id}>
-                      {c.serverUrl} ({c.accountUsername || c.serverType})
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-
-            {koboFormLinks.some(l => l.formId === deployTargetForm.id && l.deploymentStatus === 'deployed') && (
-              <label className="flex items-start gap-2 p-2.5 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={deployConfirmOverwrite}
-                  onChange={(e) => setDeployConfirmOverwrite(e.target.checked)}
-                  className="mt-0.5"
-                />
-                <span>
-                  This form is already deployed on KoboToolbox. Confirm overwriting the live Kobo asset and redeploying v{deployTargetForm.version}.
-                </span>
-              </label>
-            )}
-
-            <div className="flex justify-end gap-2 pt-3 border-t">
-              <Button size="sm" variant="secondary" onClick={() => setDeployTargetForm(null)} disabled={isDeploying}>
-                Cancel
-              </Button>
-              <Button
-                size="sm"
-                onClick={handleExecuteDeploy}
-                disabled={
-                  isDeploying ||
-                  koboConnections.length === 0 ||
-                  Boolean(deployValidation && !deployValidation.valid) ||
-                  (koboFormLinks.some(l => l.formId === deployTargetForm.id && l.deploymentStatus === 'deployed') && !deployConfirmOverwrite)
-                }
-              >
-                {isDeploying ? 'Deploying...' : 'Deploy Now'}
-              </Button>
             </div>
           </div>
         </div>

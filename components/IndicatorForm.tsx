@@ -217,7 +217,7 @@ const IndicatorForm: React.FC<IndicatorFormProps> = ({ isOpen, onClose, onSubmit
           name="collectionMethod"
           value={formData.collectionMethod}
           onChange={handleChange}
-          placeholder="e.g., Household Survey via KoboToolbox, District Health Register, Routine Monitoring Form"
+          placeholder="e.g., Household Survey, District Health Register, Routine Monitoring Form"
         />
 
         <h4 className="text-md font-semibold pt-2 border-t mt-6 text-neutral-700">Advanced Configuration (Optional)</h4>

@@ -4,7 +4,7 @@ import {
   corsHeaders,
   jsonResponse,
   authenticateEdgeRequest
-} from '../_shared/koboSecurity.ts';
+} from '../_shared/edgeAuth.ts';
 
 interface ColumnSchema {
   key: string;

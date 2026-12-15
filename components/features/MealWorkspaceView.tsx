@@ -19,7 +19,6 @@ import {
   FormQuestionIndicatorLink,
   DataQualityAssessmentRecord,
   MealActivity,
-  KoboFormLink,
   WorkspaceOverviewMetrics,
   FeatureViewType,
   ModalState,
@@ -153,7 +152,6 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
   const [objectivesMigrationNotice, setObjectivesMigrationNotice] = useState<string | null>(null);
   const [forms, setForms] = useState<CollectionForm[]>([]);
   const [questionLinks, setQuestionLinks] = useState<FormQuestionIndicatorLink[]>([]);
-  const [koboFormLinks, setKoboFormLinks] = useState<KoboFormLink[]>([]);
   const [submissionCounts, setSubmissionCounts] = useState<Record<string, number>>({});
   const [submissions, setSubmissions] = useState<FormSubmission[]>([]);
   const [submissionsTotal, setSubmissionsTotal] = useState(0);
@@ -272,7 +270,6 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
         objRes,
         formsRes,
         fqLinksRes,
-        koboFormsRes,
         subCountRes,
         subsRes,
         dqaRes,
@@ -283,7 +280,6 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
         mealApiClient.getProjectObjectives(activeProject.id),
         mealApiClient.getCollectionForms(activeProject.id),
         mealApiClient.getFormQuestionIndicatorLinks({ projectId: activeProject.id }),
-        mealApiClient.getKoboFormLinks({ projectId: activeProject.id }),
         mealApiClient.getCollectionFormSubmissionCounts(activeProject.id),
         mealApiClient.getFormSubmissionsPage({ projectId: activeProject.id, page: 1, pageSize: 25 }),
         mealApiClient.getDataQualityAssessments(activeProject.id),
@@ -297,7 +293,6 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
 
       if (formsRes.success) setForms(formsRes.data || []);
       if (fqLinksRes.success) setQuestionLinks(fqLinksRes.data || []);
-      if (koboFormsRes.success) setKoboFormLinks(koboFormsRes.data || []);
       if (subCountRes.success) setSubmissionCounts(subCountRes.data || {});
       if (subsRes.success && subsRes.data) {
         setSubmissions(subsRes.data.items);
@@ -1087,25 +1082,22 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
           <div className="space-y-4">
             <div className="bg-white border border-neutral-200 rounded-md p-4 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-base font-bold text-neutral-900">Data Collection Forms & Kobo Links</h3>
+                <h3 className="text-base font-bold text-neutral-900">Data Collection Forms &amp; Studio</h3>
                 <p className="text-xs text-neutral-500">
-                  Registered questionnaires, question-to-indicator mappings, and KoboToolbox deployment status.
+                  Registered questionnaires, skip-logic rules, and question-to-indicator mappings.
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <Button size="sm" variant="secondary" onClick={() => onNavigateView('kobo_integration')}>
-                  Kobo Integration
-                </Button>
                 <Button size="sm" onClick={() => onNavigateView('form_builder')}>
-                  Open Form Builder
+                  Open Questionnaire Studio
                 </Button>
               </div>
             </div>
             {forms.length === 0 ? (
               renderEmptyState(
                 'No data collection forms created',
-                'Design a native form or import an XLSForm / KoboToolbox questionnaire linked to your project indicators.',
-                'Open Form Builder',
+                'Design a questionnaire with skip logic, offline collection, and media capture linked to your project indicators.',
+                'Open Questionnaire Studio',
                 () => onNavigateView('form_builder')
               )
             ) : (
@@ -1117,14 +1109,13 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
                       <th className="py-2.5 px-3 font-semibold">Questions</th>
                       <th className="py-2.5 px-3 font-semibold">Indicator Links</th>
                       <th className="py-2.5 px-3 font-semibold">Submissions</th>
-                      <th className="py-2.5 px-3 font-semibold">Kobo Status</th>
+                      <th className="py-2.5 px-3 font-semibold">Status</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100">
                     {forms.map(form => {
                       const mappedCount = questionLinks.filter(l => l.formId === form.id).length || form.fields.filter(f => f.mappedIndicatorId).length;
-                      const koboLink = koboFormLinks.find(k => k.formId === form.id);
                       const count = submissionCounts[form.id] || 0;
                       return (
                         <tr key={form.id} className="hover:bg-neutral-50">
@@ -1138,13 +1129,7 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
                           </td>
                           <td className="py-2.5 px-3 font-mono tabular-nums">{count}</td>
                           <td className="py-2.5 px-3">
-                            {koboLink ? (
-                              <span className="font-mono text-[11px] text-emerald-700 font-semibold">
-                                {koboLink.deploymentStatus} ({koboLink.koboAssetUid})
-                              </span>
-                            ) : (
-                              <span className="text-neutral-500">Native only</span>
-                            )}
+                            <span className="capitalize text-neutral-700 font-medium">{form.status}</span>
                           </td>
                           <td className="py-2.5 px-3 text-right whitespace-nowrap">
                             <div className="inline-flex gap-1">
@@ -1190,18 +1175,18 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
               <div>
                 <h3 className="text-base font-bold text-neutral-900">Data Submissions ({submissionsTotal})</h3>
                 <p className="text-xs text-neutral-500">
-                  Latest field records awaiting review, verification, or synced from KoboToolbox.
+                  Latest field records awaiting review, quality audit, or approval.
                 </p>
               </div>
               <Button size="sm" onClick={() => onNavigateView('form_submissions')}>
-                Open Verification Queue
+                Open Collection Dashboard
               </Button>
             </div>
             {submissions.length === 0 ? (
               renderEmptyState(
                 'No submissions recorded for this project',
-                'Field records collected via native forms, offline mobile sync, or KoboCollect appear here for reviewer verification.',
-                'Open Submissions Queue',
+                'Field records collected via Field Collect (online or offline) appear here for quality verification.',
+                'Open Collection Dashboard',
                 () => onNavigateView('form_submissions')
               )
             ) : (
@@ -1225,7 +1210,7 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
                           <td className="py-2.5 px-3 font-medium text-neutral-900">{form?.title || sub.formId}</td>
                           <td className="py-2.5 px-3">{sub.enumeratorName}</td>
                           <td className="py-2.5 px-3 font-mono text-[11px]">
-                            {sub.externalSource === 'kobo' ? `Kobo (${sub.externalSubmissionId})` : 'Native'}
+                            {sub.externalSource === 'external' && sub.externalSubmissionId ? `External (${sub.externalSubmissionId})` : 'Native'}
                           </td>
                           <td className="py-2.5 px-3 capitalize font-semibold">{sub.status.replace('_', ' ')}</td>
                         </tr>
@@ -1684,7 +1669,7 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
               {[
                 { label: 'Active Projects', value: orgMetrics?.activeProjects ?? 0, sub: `${orgMetrics?.totalProjects ?? 0} total projects` },
                 { label: 'Total Indicators', value: orgMetrics?.totalIndicators ?? 0, sub: 'Registered across org' },
-                { label: 'Collection Forms', value: orgMetrics?.totalForms ?? 0, sub: 'Native & Kobo forms' },
+                { label: 'Collection Forms', value: orgMetrics?.totalForms ?? 0, sub: 'Active questionnaires' },
                 { label: 'Data Submissions', value: orgMetrics?.totalSubmissions ?? 0, sub: 'Field & mobile records' },
                 { label: 'Evaluations', value: orgMetrics?.totalEvaluations ?? 0, sub: 'Baseline to impact studies' },
                 { label: 'MEAL Reports', value: orgMetrics?.totalReports ?? 0, sub: 'Donor & periodic briefs' },
@@ -1702,7 +1687,7 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
             </div>
           )}
 
-          {/* Quick Jump to Data Tracking, Datasets, Statistics, Kobo & Activity Tracker */}
+          {/* Quick Jump to Data Tracking, Datasets, Statistics, Questionnaire Studio & Activity Tracker */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <button
               onClick={() => onNavigateView('data_period_tracking')}
@@ -1741,12 +1726,12 @@ export const MealWorkspaceView: React.FC<MealWorkspaceViewProps> = ({
               </p>
             </button>
             <button
-              onClick={() => onNavigateView('kobo_integration')}
+              onClick={() => onNavigateView('form_builder')}
               className="bg-white border border-neutral-200 hover:border-primary-300 rounded-md p-4 text-left transition cursor-pointer"
             >
-              <div className="text-xs font-bold text-neutral-900">KoboToolbox &amp; KoboCollect Hub &rarr;</div>
+              <div className="text-xs font-bold text-neutral-900">Field Collection &amp; Form Studio &rarr;</div>
               <p className="text-[11px] text-neutral-500 mt-1">
-                Configure server credentials, manage Kobo assets, deploy XLSForms, and synchronise field submissions.
+                Build questionnaires with skip logic, collect offline field records with audio/photo &amp; GPS, and inspect data quality.
               </p>
             </button>
             <button

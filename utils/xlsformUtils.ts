@@ -176,7 +176,7 @@ export function parseXlsFormWorkbook(
     const qName = sanitizeVarName(rawName, `q_${idx + 1}`);
     fields.push({
       id: `f_${Date.now()}_${idx}_${qName}`,
-      koboQuestionName: qName,
+      questionName: qName,
       label: primaryLabel,
       fieldType,
       required,
@@ -225,7 +225,7 @@ export function exportFormToXlsFormWorkbook(form: CollectionForm): ArrayBuffer {
       activeGroup = grp;
     }
 
-    const qName = sanitizeVarName(field.koboQuestionName || field.id, `q_${idx + 1}`);
+    const qName = sanitizeVarName(field.questionName || field.id, `q_${idx + 1}`);
     const listName = field.choiceListName || `list_${qName}`;
     const xlsType = mapFieldTypeToXlsType(field, listName);
 
@@ -299,7 +299,7 @@ export function validateFormForDeployment(form: CollectionForm): FormValidationR
   let mappedCount = 0;
 
   form.fields.forEach((f, idx) => {
-    const qName = sanitizeVarName(f.koboQuestionName || f.id, `q_${idx + 1}`);
+    const qName = sanitizeVarName(f.questionName || f.id, `q_${idx + 1}`);
     if (seenNames.has(qName)) {
       errors.push(`Duplicate XLSForm question variable name "${qName}".`);
     }
@@ -334,7 +334,7 @@ export function evaluateRelevantExpression(
 
   const lookupValueByVar = (varName: string): any => {
     const target = fields.find(
-      f => f.koboQuestionName === varName || f.id === varName
+      f => f.questionName === varName || f.id === varName
     );
     return target ? answers[target.id] : answers[varName];
   };
