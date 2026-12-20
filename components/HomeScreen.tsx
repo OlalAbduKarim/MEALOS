@@ -15,6 +15,7 @@ interface HomeScreenProps {
   onEditProject: (project: Project) => void;
   onDeleteProject: (projectId: string) => void;
   onLoadFrameworkTemplate: (type: FrameworkTemplateType, data: any) => void;
+  onRestoreProjectFile?: (file: File) => Promise<void> | void;
 }
 
 interface TemplateCardData {
@@ -55,9 +56,18 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
     onCreateNewProject, 
     onEditProject, 
     onDeleteProject,
-    onLoadFrameworkTemplate
+    onLoadFrameworkTemplate,
+    onRestoreProjectFile
 }) => {
   const canManageProjects = accessControl.canMutateProject();
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file && onRestoreProjectFile) {
+      void onRestoreProjectFile(file);
+    }
+  };
   return (
     <div className="p-4 sm:p-8 space-y-12">
       {/* Welcome/Intro Section */}
@@ -74,7 +84,7 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
       {/* Templates Section */}
       <section>
         <div className="flex justify-between items-center mb-6">
-          <h2 className="text-2xl font-semibold text-neutral-700">Start with a Model Framework</h2>
+          <h2 className="text-2xl font-semibold text-neutral-700">Start with a Framework Workspace</h2>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {FRAMEWORK_TEMPLATES.map(template => (
@@ -92,7 +102,7 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
           ))}
         </div>
          <p className="text-sm text-neutral-500 mt-4 text-center">
-            Select a template to load its structure into an active project's editor. You must have a project selected or create one first.
+            Select a framework to open a clean editor for your active project (or use the optional AI Generator inside Theory of Change / LogFrame).
         </p>
       </section>
 
@@ -100,11 +110,27 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
       <section>
         <div className="flex flex-col sm:flex-row justify-between items-center mb-6">
           <h2 className="text-2xl font-semibold text-neutral-700">Your Projects</h2>
-          {canManageProjects && (
-            <Button onClick={onCreateNewProject} leftIcon={<PlusIcon />} className="mt-4 sm:mt-0">
-              Create New Project
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center gap-2 mt-4 sm:mt-0">
+            {onRestoreProjectFile && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".zip,.json,.analytica.zip,.meal.json,.mealos.json"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+                <Button variant="secondary" onClick={() => fileInputRef.current?.click()}>
+                  Open / Restore Project File
+                </Button>
+              </>
+            )}
+            {canManageProjects && (
+              <Button onClick={onCreateNewProject} leftIcon={<PlusIcon />}>
+                Create New Project
+              </Button>
+            )}
+          </div>
         </div>
         {projects.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">

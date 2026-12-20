@@ -6,7 +6,6 @@ import {
   TheoryOfChangeFramework, LogFrameFramework, ResultsChainFramework, FrameworkTemplateType, PirsTemplate // New framework types
 } from './types';
 import { 
-  INITIAL_PROJECT_SEED, 
   DEFAULT_STATUS_THRESHOLDS,
   MOCK_PIRS_TEMPLATES, // Import PIRS Templates
   PlusIcon, HomeIcon, FrameworkIcon, DataIcon, ReportIcon, AdminIcon, SettingsIcon, ViewListIcon, BriefcaseIcon, ChartBarIcon, DocumentReportIcon, LightBulbIcon, EditIcon, DeleteIcon, DownloadIcon, 
@@ -69,6 +68,8 @@ import StatisticalAnalysisView from './components/features/StatisticalAnalysisVi
 import { QuestionnaireStudioView } from './components/features/QuestionnaireStudioView';
 import { OfflineSyncStatusBar } from './components/ui/OfflineSyncStatusBar';
 import { PWAInstallButton } from './components/ui/PWAInstallButton';
+import { saveWorkspaceToDevice, restoreProjectFromDeviceFile } from './services/workspaceFileService';
+import { localFirstStore } from './services/localFirstDb';
 import { recordDocumentVersion } from './services/versionService';
 import { AuthModal, AuthModalMode } from './components/auth/AuthModal';
 import { accessControl } from './services/authService';
@@ -417,6 +418,16 @@ const App: React.FC = () => {
           setError(`Failed to load lessons learned from Supabase: ${lessonsRes.error}`);
         } else {
           setLessonsLearned(lessonsRes.data || []);
+        }
+
+        // Background delta pull to keep local-first IndexedDB cache fresh without overwriting dirty edits
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          void localFirstStore
+            .pullRemoteDelta({
+              organisationId: currentUser!.organisationId!,
+              projectId: activeProjectId!
+            })
+            .catch(() => {});
         }
       } catch (err: any) {
         console.warn('Project details sync notice:', err);
@@ -1976,6 +1987,31 @@ const App: React.FC = () => {
             onEditProject={(project) => handleOpenModal('EDIT_PROJECT_DETAILS', project)}
             onDeleteProject={handleDeleteProject}
             onLoadFrameworkTemplate={handleLoadFrameworkTemplate}
+            onRestoreProjectFile={async (file) => {
+              const res = await restoreProjectFromDeviceFile(file);
+              if (!res.success || !res.data) {
+                setError(res.error || 'Could not restore project file.');
+                return;
+              }
+              const restored = res.data;
+              if (Array.isArray(restored.projects) && restored.projects.length > 0) {
+                setProjects(prev => {
+                  const map = new Map(prev.map(p => [p.id, p]));
+                  restored.projects.forEach(p => map.set(p.id, p));
+                  return Array.from(map.values());
+                });
+                const nextActiveId = restored.activeProjectId || restored.projects[0].id;
+                setActiveProjectId(nextActiveId);
+              }
+              if (Array.isArray(restored.indicators)) setIndicators(restored.indicators);
+              if (Array.isArray(restored.dataPoints)) setDataPoints(restored.dataPoints);
+              if (Array.isArray(restored.successStories)) setSuccessStories(restored.successStories);
+              if (Array.isArray(restored.lessonsLearned)) setLessonsLearned(restored.lessonsLearned);
+              if (restored.frameworks?.theoryOfChange) setActiveTheoryOfChange(restored.frameworks.theoryOfChange);
+              if (restored.frameworks?.logFrame) setActiveLogFrame(restored.frameworks.logFrame);
+              if (restored.frameworks?.resultsChain) setActiveResultsChain(restored.frameworks.resultsChain);
+              setError(null);
+            }}
           />
           {projectsMeta.hasMore && (
             <div className="flex justify-center pb-8">
@@ -2104,7 +2140,52 @@ const App: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <OfflineSyncStatusBar projectId={activeProject?.id} />
+          <OfflineSyncStatusBar
+            projectId={activeProject?.id}
+            onSaveToDevice={() =>
+              saveWorkspaceToDevice({
+                organisation: currentOrganisation,
+                activeProject,
+                projects,
+                indicators,
+                dataPoints,
+                successStories,
+                lessonsLearned,
+                theoryOfChange: activeTheoryOfChange,
+                logFrame: activeLogFrame,
+                resultsChain: activeResultsChain
+              })
+            }
+            onOpenProjectFile={async (file) => {
+              const res = await restoreProjectFromDeviceFile(file);
+              if (!res.success || !res.data) {
+                setError(res.error || 'Could not open project file.');
+                return { success: false, error: res.error };
+              }
+              const restored = res.data;
+              if (Array.isArray(restored.projects) && restored.projects.length > 0) {
+                setProjects(prev => {
+                  const map = new Map(prev.map(p => [p.id, p]));
+                  restored.projects.forEach(p => map.set(p.id, p));
+                  return Array.from(map.values());
+                });
+                const nextActiveId = restored.activeProjectId || restored.projects[0].id;
+                setActiveProjectId(nextActiveId);
+              }
+              if (Array.isArray(restored.indicators)) setIndicators(restored.indicators);
+              if (Array.isArray(restored.dataPoints)) setDataPoints(restored.dataPoints);
+              if (Array.isArray(restored.successStories)) setSuccessStories(restored.successStories);
+              if (Array.isArray(restored.lessonsLearned)) setLessonsLearned(restored.lessonsLearned);
+              if (restored.frameworks?.theoryOfChange) setActiveTheoryOfChange(restored.frameworks.theoryOfChange);
+              if (restored.frameworks?.logFrame) setActiveLogFrame(restored.frameworks.logFrame);
+              if (restored.frameworks?.resultsChain) setActiveResultsChain(restored.frameworks.resultsChain);
+              setError(null);
+              return {
+                success: true,
+                message: `Restored ${res.recordsRestored} record${res.recordsRestored === 1 ? '' : 's'}${res.mediaRestored > 0 ? ` + ${res.mediaRestored} media file${res.mediaRestored === 1 ? '' : 's'}` : ''}`
+              };
+            }}
+          />
           <PWAInstallButton />
           {/* User Session & Role Controls */}
           {currentUser ? (

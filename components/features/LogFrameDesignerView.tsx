@@ -10,7 +10,9 @@ import { mealApiClient } from '../../services/apiClient';
 import { accessControl } from '../../services/authService';
 import Button from '../ui/Button';
 import DocumentVersionHistoryDrawer from '../ui/DocumentVersionHistoryDrawer';
-import { DeleteIcon, EditIcon, FrameworkIcon, PlusIcon } from '../../constants';
+import { AiFrameworkApplyMode, AiFrameworkGeneratorModal } from './AiFrameworkGeneratorModal';
+import { GeneratedFrameworkDraft } from '../../services/aiClient';
+import { DeleteIcon, EditIcon, FrameworkIcon, PlusIcon, SparklesIcon } from '../../constants';
 import { DEFAULT_STATUS_THRESHOLDS } from '../../constants';
 
 interface LogFrameDesignerViewProps {
@@ -72,6 +74,7 @@ const LogFrameDesignerView: React.FC<LogFrameDesignerViewProps> = ({
   const [quickIndDirection, setQuickIndDirection] = useState<'increase' | 'decrease' | 'maintain'>('increase');
 
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isAiModalOpen, setIsAiModalOpen] = useState(false);
 
   const canEdit = accessControl.canMutateIndicator();
 
@@ -360,6 +363,116 @@ const LogFrameDesignerView: React.FC<LogFrameDesignerViewProps> = ({
     setNoticeMsg(`Imported ${created.length} flexible logframe items.`);
   };
 
+  const handleApplyAiDraft = useCallback(async (draft: GeneratedFrameworkDraft, mode: AiFrameworkApplyMode = 'replace') => {
+    if (!activeProject) return;
+    const isMerge = mode === 'merge';
+    const mergeText = (existing?: string, incoming?: string) => {
+      const a = (existing || '').trim();
+      const b = (incoming || '').trim();
+      if (!isMerge) return b;
+      if (!a) return b;
+      if (!b) return a;
+      return `${a}\n${b}`;
+    };
+
+    const lf = draft.logframe;
+    const nextFramework: LogFrameFramework = {
+      ...(frameworkData || { projectId: activeProject.id, lastUpdated: '' }),
+      projectId: activeProject.id,
+      goal: mergeText(frameworkData?.goal, lf.goal),
+      goalIndicators: mergeText(frameworkData?.goalIndicators, lf.goalIndicators),
+      goalMov: mergeText(frameworkData?.goalMov, lf.goalMov),
+      goalAssumptions: mergeText(frameworkData?.goalAssumptions, lf.goalAssumptions),
+      outcomes: mergeText(frameworkData?.outcomes, lf.outcomes),
+      outcomeIndicators: mergeText(frameworkData?.outcomeIndicators, lf.outcomeIndicators),
+      outcomeMov: mergeText(frameworkData?.outcomeMov, lf.outcomeMov),
+      outcomeAssumptions: mergeText(frameworkData?.outcomeAssumptions, lf.outcomeAssumptions),
+      outputs: mergeText(frameworkData?.outputs, lf.outputs),
+      outputIndicators: mergeText(frameworkData?.outputIndicators, lf.outputIndicators),
+      outputMov: mergeText(frameworkData?.outputMov, lf.outputMov),
+      outputAssumptions: mergeText(frameworkData?.outputAssumptions, lf.outputAssumptions),
+      activities: mergeText(frameworkData?.activities, lf.activities),
+      activityIndicators: mergeText(frameworkData?.activityIndicators, lf.activityIndicators),
+      activityMov: mergeText(frameworkData?.activityMov, lf.activityMov),
+      activityAssumptions: mergeText(frameworkData?.activityAssumptions, lf.activityAssumptions),
+      lastUpdated: new Date().toISOString()
+    };
+
+    await onSaveFramework(nextFramework);
+
+    if (!isMerge && items.length > 0) {
+      for (const oldItem of items) {
+        await mealApiClient.deleteLogframeItem(oldItem.id).catch(() => {});
+      }
+    }
+
+    const parseLines = (text?: string) =>
+      (text || '')
+        .split('\n')
+        .map((l) => l.replace(/^[-*\d.)\s]+/, '').trim())
+        .filter(Boolean);
+
+    const rowsToCreate: Array<{ level: string; title: string; description: string; assumptions: string }> = [];
+    parseLines(lf.goal).forEach((t) =>
+      rowsToCreate.push({ level: 'goal', title: t, description: lf.goalMov || '', assumptions: lf.goalAssumptions || '' })
+    );
+    parseLines(lf.outcomes).forEach((t) =>
+      rowsToCreate.push({ level: 'outcome', title: t, description: lf.outcomeMov || '', assumptions: lf.outcomeAssumptions || '' })
+    );
+    parseLines(lf.outputs).forEach((t) =>
+      rowsToCreate.push({ level: 'output', title: t, description: lf.outputMov || '', assumptions: lf.outputAssumptions || '' })
+    );
+    parseLines(lf.activities).forEach((t) =>
+      rowsToCreate.push({ level: 'activity', title: t, description: lf.activityMov || '', assumptions: lf.activityAssumptions || '' })
+    );
+
+    if (rowsToCreate.length > 0) {
+      setSavingItem(true);
+      let lastGoalId: string | null = null;
+      let lastOutcomeId: string | null = null;
+      let lastOutputId: string | null = null;
+      const baseSort = isMerge ? items.length : 0;
+      const created: LogframeItem[] = [];
+
+      for (let i = 0; i < rowsToCreate.length; i++) {
+        const entry = rowsToCreate[i];
+        const parentId =
+          entry.level === 'outcome'
+            ? lastGoalId
+            : entry.level === 'output'
+            ? lastOutcomeId || lastGoalId
+            : entry.level === 'activity'
+            ? lastOutputId || lastOutcomeId || lastGoalId
+            : null;
+
+        const res = await mealApiClient.saveLogframeItem({
+          projectId: activeProject.id,
+          parentId,
+          levelType: entry.level,
+          title: entry.title,
+          description: entry.description,
+          assumptions: entry.assumptions,
+          sortOrder: baseSort + i
+        });
+        if (res.success && res.data) {
+          created.push(res.data);
+          if (entry.level === 'goal') lastGoalId = res.data.id;
+          if (entry.level === 'outcome') lastOutcomeId = res.data.id;
+          if (entry.level === 'output') lastOutputId = res.data.id;
+        }
+      }
+      setSavingItem(false);
+      setItems((prev) => (isMerge ? [...prev, ...created] : created));
+      setNoticeMsg(
+        isMerge
+          ? `Added ${created.length} AI-generated logframe node${created.length === 1 ? '' : 's'} to your workspace.`
+          : `Replaced draft with ${created.length} editable logframe node${created.length === 1 ? '' : 's'}.`
+      );
+    } else {
+      setNoticeMsg('AI draft saved to project logframe.');
+    }
+  }, [activeProject, frameworkData, items, onSaveFramework]);
+
   const childrenMap = useMemo(() => {
     const map = new Map<string, LogframeItem[]>();
     const sorted = [...items].sort((a, b) => a.sortOrder - b.sortOrder);
@@ -628,6 +741,23 @@ const LogFrameDesignerView: React.FC<LogFrameDesignerViewProps> = ({
               Import Existing Matrix
             </Button>
           )}
+          {canEdit && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<SparklesIcon className="w-3.5 h-3.5 text-indigo-600" />}
+              onClick={() => setIsAiModalOpen(true)}
+              disabled={typeof navigator !== 'undefined' && !navigator.onLine}
+              title={
+                typeof navigator !== 'undefined' && !navigator.onLine
+                  ? 'Connect to internet to use AI Generator — manual editing works offline'
+                  : 'Optional: generate a Logical Framework from your project description'
+              }
+              className="whitespace-nowrap shrink-0"
+            >
+              Generate from Project Description
+            </Button>
+          )}
           <Button variant="secondary" size="sm" onClick={() => setIsHistoryOpen(true)}>
             History
           </Button>
@@ -774,6 +904,16 @@ const LogFrameDesignerView: React.FC<LogFrameDesignerViewProps> = ({
           return true;
         }}
       />
+
+      {canEdit && (
+        <AiFrameworkGeneratorModal
+          isOpen={isAiModalOpen}
+          onClose={() => setIsAiModalOpen(false)}
+          project={activeProject}
+          focusMode="logframe"
+          onApplyDraft={handleApplyAiDraft}
+        />
+      )}
     </div>
   );
 };

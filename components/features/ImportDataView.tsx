@@ -34,15 +34,10 @@ export const ImportDataView: React.FC<ImportDataViewProps> = ({
   const [importResults, setImportResults] = useState<{ imported: number; errors: number; details: string[] } | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
 
-  const sampleCsvData = `Date,Value,District,Notes
-2024-01-15,120,Central District,Routine clinic monthly total
-2024-02-15,135,Central District,Post-campaign increase observed
-2024-03-15,142,Central District,Verified by health in-charge
-2024-01-20,85,North Highlands,Cold chain maintenance ongoing
-2024-02-20,92,North Highlands,Staff training completed`;
+  const headerTemplateCsv = `Date,Value,District,Notes`;
 
   const handleLoadSample = () => {
-    setCsvText(sampleCsvData);
+    setCsvText(`${headerTemplateCsv}\n`);
     setImportError(null);
   };
 
@@ -229,7 +224,7 @@ export const ImportDataView: React.FC<ImportDataViewProps> = ({
               <p className="text-xs text-neutral-500">Upload a .csv file from your computer or paste delimited text directly.</p>
             </div>
             <Button size="sm" variant="secondary" onClick={handleLoadSample} leftIcon={<DocumentDuplicateIcon className="w-3.5 h-3.5" />}>
-              Load Sample Template
+              Insert CSV Headers
             </Button>
           </div>
 

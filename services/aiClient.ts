@@ -171,6 +171,37 @@ async function postAiEndpoint<T>(path: string, body: unknown): Promise<AiApiResp
   }
 }
 
+export interface GeneratedFrameworkDraft {
+  toc: {
+    inputs: string;
+    activities: string;
+    outputs: string;
+    outcomes: string;
+    impact: string;
+    assumptions: string;
+  };
+  logframe: {
+    goal: string;
+    goalIndicators: string;
+    goalMov: string;
+    goalAssumptions: string;
+    outcomes: string;
+    outcomeIndicators: string;
+    outcomeMov: string;
+    outcomeAssumptions: string;
+    outputs: string;
+    outputIndicators: string;
+    outputMov: string;
+    outputAssumptions: string;
+    activities: string;
+    activityIndicators: string;
+    activityMov: string;
+    activityAssumptions: string;
+  };
+  model: string;
+  generatedAt: string;
+}
+
 export const aiClient = {
   generateProjectInsights(payload: AiProjectContextPayload): Promise<AiApiResponse<AiGenerationResult>> {
     return postAiEndpoint<AiGenerationResult>('/insights', payload);
@@ -182,5 +213,23 @@ export const aiClient = {
 
   generateDonorReport(payload: AiProjectContextPayload): Promise<AiApiResponse<AiGenerationResult>> {
     return postAiEndpoint<AiGenerationResult>('/donor-report', payload);
+  },
+
+  generateFramework(payload: {
+    project: {
+      id: string;
+      organisationId?: string;
+      name: string;
+      description?: string;
+      sector?: string;
+      location?: string;
+    };
+    problemStatement: string;
+    targetGroup?: string;
+    geography?: string;
+    sector?: string;
+    timeframe?: string;
+  }): Promise<AiApiResponse<GeneratedFrameworkDraft>> {
+    return postAiEndpoint<GeneratedFrameworkDraft>('/generate-framework', payload);
   }
 };

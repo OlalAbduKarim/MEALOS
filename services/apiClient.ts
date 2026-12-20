@@ -22,12 +22,30 @@ import {
 } from '../types';
 import { normalizeIndicatorDataType, parsePersistedStatusThresholds, resolveStatusThresholds } from '../utils/mneUtils';
 import { computeDatasetAnomalies } from '../utils/datasetAnalytics';
+import { generateClientUuid, localFirstStore } from './localFirstDb';
+
+export function isDeviceOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+export function isNetworkTransportError(err: any): boolean {
+  if (!err) return false;
+  const msg = String(err.message || err || '').toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('err_internet_disconnected') ||
+    msg.includes('load failed') ||
+    msg.includes('the internet connection appears to be offline')
+  );
+}
 
 export interface ApiResponse<T> {
   success: boolean;
   data?: T;
   error?: string;
-  source?: 'supabase';
+  source?: 'supabase' | 'local';
 }
 
 export function isMissingColumnError(error: any): boolean {
@@ -259,8 +277,48 @@ class MealApiClient {
     }
 
     return this.dedupe(cacheKey, async () => {
-      if (!supabase) {
-        return { success: false, error: 'Supabase client is not configured.' };
+      const readLocalProjects = async (): Promise<ApiResponse<PaginatedResult<Project>>> => {
+        const localRows = await localFirstStore.getAll('projects', { organisationId: params.organisationId });
+        const items: Project[] = localRows.map(r => {
+          const d = r.data;
+          return {
+            id: d.id,
+            name: d.name,
+            description: d.description || '',
+            startDate: d.start_date || d.startDate || '',
+            endDate: d.end_date || d.endDate || '',
+            organisationId: d.organisation_id || d.organisationId,
+            code: d.code || undefined,
+            sector: d.sector || undefined,
+            location: d.location || d.target_location || undefined,
+            targetLocation: d.target_location || d.targetLocation || d.location || undefined,
+            budget: d.budget !== undefined && d.budget !== null ? Number(d.budget) : (d.funding_amount !== undefined && d.funding_amount !== null ? Number(d.funding_amount) : undefined),
+            fundingAmount: d.funding_amount !== undefined && d.funding_amount !== null ? Number(d.funding_amount) : (d.fundingAmount !== undefined ? Number(d.fundingAmount) : (d.budget !== undefined && d.budget !== null ? Number(d.budget) : undefined)),
+            currency: d.currency || undefined,
+            donorName: d.donor_name || d.donorName || undefined,
+            grantCode: d.grant_code || d.grantCode || undefined,
+            implementingOrg: d.implementing_org || d.implementingOrg || undefined,
+            status: d.status || undefined,
+            managerName: d.manager_name || d.managerName || undefined,
+            tocGraph: d.toc_graph && typeof d.toc_graph === 'object' ? d.toc_graph : (d.tocGraph || { nodes: [], edges: [] })
+          };
+        });
+        const sliced = items.slice(from, to + 1);
+        return {
+          success: true,
+          data: {
+            items: sliced,
+            totalCount: items.length,
+            page,
+            pageSize,
+            hasMore: from + sliced.length < items.length
+          },
+          source: 'local'
+        };
+      };
+
+      if (!supabase || isDeviceOffline()) {
+        return readLocalProjects();
       }
       try {
         let q = supabase
@@ -275,8 +333,18 @@ class MealApiClient {
 
         const { data, error, count } = await q;
         if (error) {
+          if (isNetworkTransportError(error)) {
+            return readLocalProjects();
+          }
           console.warn('[ApiClient] Supabase projects error:', error.message);
           return { success: false, error: error.message };
+        }
+        if (Array.isArray(data) && data.length > 0) {
+          void localFirstStore.bulkCacheRemote({
+            entityType: 'projects',
+            rows: data,
+            organisationId: params.organisationId
+          }).catch(() => {});
         }
         const items: Project[] = (data || []).map((d: any) => ({
           id: d.id,
@@ -287,9 +355,14 @@ class MealApiClient {
           organisationId: d.organisation_id,
           code: d.code,
           sector: d.sector,
-          location: d.location,
-          budget: d.budget ? Number(d.budget) : undefined,
+          location: d.location || d.target_location,
+          targetLocation: d.target_location || d.location,
+          budget: d.budget ? Number(d.budget) : (d.funding_amount ? Number(d.funding_amount) : undefined),
+          fundingAmount: d.funding_amount ? Number(d.funding_amount) : (d.budget ? Number(d.budget) : undefined),
           currency: d.currency,
+          donorName: d.donor_name,
+          grantCode: d.grant_code,
+          implementingOrg: d.implementing_org,
           status: d.status,
           managerName: d.manager_name,
           tocGraph: d.toc_graph && typeof d.toc_graph === 'object' ? d.toc_graph : { nodes: [], edges: [] }
@@ -305,6 +378,9 @@ class MealApiClient {
         this.setCache(cacheKey, result);
         return { success: true, data: result, source: 'supabase' };
       } catch (e: any) {
+        if (isNetworkTransportError(e)) {
+          return readLocalProjects();
+        }
         console.warn('[ApiClient] Supabase projects query failed:', e);
         return { success: false, error: e.message || 'Failed to load projects.' };
       }
@@ -321,44 +397,94 @@ class MealApiClient {
 
   async saveProject(project: Project): Promise<ApiResponse<Project>> {
     this.invalidateCache('projects');
-    if (!supabase) {
-      return { success: false, error: 'Supabase client is not configured.' };
-    }
     if (!project.organisationId) {
       return { success: false, error: 'Project must belong to an assigned organisation.' };
     }
+    const resolvedProject: Project = {
+      ...project,
+      id: project.id || generateClientUuid()
+    };
+    const baseRow = {
+      id: resolvedProject.id,
+      organisation_id: resolvedProject.organisationId,
+      name: resolvedProject.name,
+      description: resolvedProject.description,
+      start_date: resolvedProject.startDate,
+      end_date: resolvedProject.endDate,
+      code: resolvedProject.code || resolvedProject.grantCode || null,
+      sector: resolvedProject.sector || null,
+      location: resolvedProject.targetLocation || resolvedProject.location || null,
+      budget: resolvedProject.fundingAmount !== undefined
+        ? Number(resolvedProject.fundingAmount)
+        : (resolvedProject.budget !== undefined ? Number(resolvedProject.budget) : null),
+      currency: resolvedProject.currency || 'USD ($)',
+      status: resolvedProject.status || 'Active',
+      manager_name: resolvedProject.managerName || null,
+      updated_at: new Date().toISOString()
+    };
+    const extendedRow = {
+      ...baseRow,
+      donor_name: resolvedProject.donorName || null,
+      grant_code: resolvedProject.grantCode || null,
+      funding_amount: resolvedProject.fundingAmount !== undefined
+        ? Number(resolvedProject.fundingAmount)
+        : (resolvedProject.budget !== undefined ? Number(resolvedProject.budget) : null),
+      target_location: resolvedProject.targetLocation || resolvedProject.location || null,
+      implementing_org: resolvedProject.implementingOrg || null,
+      toc_graph: resolvedProject.tocGraph || { nodes: [], edges: [] }
+    };
+
+    if (!supabase || isDeviceOffline()) {
+      await localFirstStore.putRecord({
+        entityType: 'projects',
+        id: resolvedProject.id,
+        organisationId: resolvedProject.organisationId,
+        data: extendedRow,
+        queueOutbox: true
+      });
+      return { success: true, data: resolvedProject, source: 'local' };
+    }
+
     try {
-      const baseRow = {
-        id: project.id,
-        organisation_id: project.organisationId,
-        name: project.name,
-        description: project.description,
-        start_date: project.startDate,
-        end_date: project.endDate,
-        code: project.code || null,
-        sector: project.sector || null,
-        location: project.location || null,
-        budget: project.budget !== undefined ? Number(project.budget) : null,
-        currency: project.currency || 'USD ($)',
-        status: project.status || 'Active',
-        manager_name: project.managerName || null,
-        updated_at: new Date().toISOString()
-      };
-      const extendedRow = {
-        ...baseRow,
-        toc_graph: project.tocGraph || { nodes: [], edges: [] }
-      };
       let { error } = await supabase.from('projects').upsert(extendedRow);
       if (error && isMissingColumnError(error)) {
         const retry = await supabase.from('projects').upsert(baseRow);
         error = retry.error;
       }
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.putRecord({
+            entityType: 'projects',
+            id: resolvedProject.id,
+            organisationId: resolvedProject.organisationId,
+            data: extendedRow,
+            queueOutbox: true
+          });
+          return { success: true, data: resolvedProject, source: 'local' };
+        }
         console.error('[ApiClient] Supabase save project error:', error.message);
         return { success: false, error: error.message };
       }
-      return { success: true, data: project, source: 'supabase' };
+      await localFirstStore.putRecord({
+        entityType: 'projects',
+        id: resolvedProject.id,
+        organisationId: resolvedProject.organisationId,
+        data: extendedRow,
+        queueOutbox: false,
+        synced: true
+      }).catch(() => {});
+      return { success: true, data: resolvedProject, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await localFirstStore.putRecord({
+          entityType: 'projects',
+          id: resolvedProject.id,
+          organisationId: resolvedProject.organisationId,
+          data: extendedRow,
+          queueOutbox: true
+        });
+        return { success: true, data: resolvedProject, source: 'local' };
+      }
       console.error('[ApiClient] Supabase save project exception:', e);
       return { success: false, error: e.message || 'Failed to save project.' };
     }
@@ -366,8 +492,21 @@ class MealApiClient {
 
   async saveProjectTocGraph(projectId: string, tocGraph: TocGraph): Promise<ApiResponse<TocGraph>> {
     this.invalidateCache('projects');
-    if (!supabase) {
-      return { success: false, error: 'Supabase client is not configured.' };
+    const saveLocalGraph = async () => {
+      const existing = (await localFirstStore.getAll('projects')).find(r => r.id === projectId);
+      const merged = { ...(existing?.data || { id: projectId }), toc_graph: tocGraph, updated_at: new Date().toISOString() };
+      await localFirstStore.putRecord({
+        entityType: 'projects',
+        id: projectId,
+        organisationId: existing?.organisationId,
+        data: merged,
+        queueOutbox: true
+      });
+    };
+
+    if (!supabase || isDeviceOffline()) {
+      await saveLocalGraph();
+      return { success: true, data: tocGraph, source: 'local' };
     }
     try {
       const { error } = await supabase
@@ -375,6 +514,10 @@ class MealApiClient {
         .update({ toc_graph: tocGraph, updated_at: new Date().toISOString() })
         .eq('id', projectId);
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await saveLocalGraph();
+          return { success: true, data: tocGraph, source: 'local' };
+        }
         if (isMissingColumnError(error)) {
           return {
             success: false,
@@ -383,8 +526,23 @@ class MealApiClient {
         }
         return { success: false, error: error.message };
       }
+      const existing = (await localFirstStore.getAll('projects')).find(r => r.id === projectId);
+      if (existing) {
+        await localFirstStore.putRecord({
+          entityType: 'projects',
+          id: projectId,
+          organisationId: existing.organisationId,
+          data: { ...existing.data, toc_graph: tocGraph, updated_at: new Date().toISOString() },
+          queueOutbox: false,
+          synced: true
+        }).catch(() => {});
+      }
       return { success: true, data: tocGraph, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await saveLocalGraph();
+        return { success: true, data: tocGraph, source: 'local' };
+      }
       return { success: false, error: e.message || 'Failed to save Theory of Change graph.' };
     }
   }
@@ -393,17 +551,27 @@ class MealApiClient {
     this.invalidateCache('projects');
     this.invalidateCache('indicators');
     this.invalidateCache('datapoints');
-    if (!supabase) {
-      return { success: false, error: 'Supabase client is not configured.' };
+    if (!supabase || isDeviceOffline()) {
+      await localFirstStore.deleteRecord({ entityType: 'projects', id, queueOutbox: true });
+      return { success: true, data: { deleted: true }, source: 'local' };
     }
     try {
       const { error } = await supabase.from('projects').delete().eq('id', id);
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.deleteRecord({ entityType: 'projects', id, queueOutbox: true });
+          return { success: true, data: { deleted: true }, source: 'local' };
+        }
         console.error('[ApiClient] Supabase delete project error:', error.message);
         return { success: false, error: error.message };
       }
+      await localFirstStore.deleteRecord({ entityType: 'projects', id, queueOutbox: false }).catch(() => {});
       return { success: true, data: { deleted: true }, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await localFirstStore.deleteRecord({ entityType: 'projects', id, queueOutbox: true });
+        return { success: true, data: { deleted: true }, source: 'local' };
+      }
       console.warn('[ApiClient] Supabase delete project error:', e);
       return { success: false, error: e.message || 'Failed to delete project.' };
     }
@@ -503,8 +671,36 @@ class MealApiClient {
     if (cached) return { success: true, data: cached, source: 'supabase' };
 
     return this.dedupe(cacheKey, async () => {
-      if (!supabase) {
-        return { success: false, error: 'Supabase client is not configured.' };
+      const readLocalIndicators = async (): Promise<ApiResponse<PaginatedResult<Indicator>>> => {
+        let localRows = await localFirstStore.getAll(
+          'indicators',
+          params.projectId ? { projectId: params.projectId } : undefined
+        );
+        if (params.projectIds && params.projectIds.length > 0) {
+          const allowed = new Set(params.projectIds);
+          localRows = localRows.filter(r => r.projectId && allowed.has(r.projectId));
+        }
+        if (params.searchTerm && params.searchTerm.trim()) {
+          const qLower = params.searchTerm.trim().toLowerCase();
+          localRows = localRows.filter(r => String(r.data?.name || '').toLowerCase().includes(qLower));
+        }
+        const items = localRows.map(r => this.mapIndicatorRow(r.data));
+        const sliced = items.slice(from, to + 1);
+        return {
+          success: true,
+          data: {
+            items: sliced,
+            totalCount: items.length,
+            page,
+            pageSize,
+            hasMore: from + sliced.length < items.length
+          },
+          source: 'local'
+        };
+      };
+
+      if (!supabase || isDeviceOffline()) {
+        return readLocalIndicators();
       }
       try {
         let q = supabase
@@ -525,8 +721,18 @@ class MealApiClient {
 
         const { data, error, count } = await q;
         if (error) {
+          if (isNetworkTransportError(error)) {
+            return readLocalIndicators();
+          }
           console.warn('[ApiClient] Supabase indicators error:', error.message);
           return { success: false, error: error.message };
+        }
+        if (Array.isArray(data) && data.length > 0) {
+          void localFirstStore.bulkCacheRemote({
+            entityType: 'indicators',
+            rows: data,
+            projectId: params.projectId
+          }).catch(() => {});
         }
         const items = (data || []).map(d => this.mapIndicatorRow(d));
         const totalCount = typeof count === 'number' ? count : items.length;
@@ -540,6 +746,9 @@ class MealApiClient {
         this.setCache(cacheKey, result);
         return { success: true, data: result, source: 'supabase' };
       } catch (e: any) {
+        if (isNetworkTransportError(e)) {
+          return readLocalIndicators();
+        }
         console.warn('[ApiClient] Supabase indicators query error:', e);
         return { success: false, error: e.message || 'Failed to load indicators.' };
       }
@@ -556,51 +765,61 @@ class MealApiClient {
 
   async saveIndicator(indicator: Indicator): Promise<ApiResponse<Indicator>> {
     this.invalidateCache('indicators');
-    if (!supabase) {
-      return { success: false, error: 'Supabase client is not configured.' };
-    }
-    try {
-      const parsedTarget = Number(String(indicator.targetValue ?? 0).replace(/,/g, ''));
-      const parsedBaseline = Number(String(indicator.baselineValue ?? 0).replace(/,/g, ''));
-      const persistedThresholds = parsePersistedStatusThresholds(indicator.statusThresholds);
+    const resolvedId = indicator.id || generateClientUuid();
+    const parsedTarget = Number(String(indicator.targetValue ?? 0).replace(/,/g, ''));
+    const parsedBaseline = Number(String(indicator.baselineValue ?? 0).replace(/,/g, ''));
+    const persistedThresholds = parsePersistedStatusThresholds(indicator.statusThresholds);
 
-      const baseRow = {
-        id: indicator.id,
-        project_id: indicator.projectId,
-        code: indicator.code || null,
-        name: indicator.name,
-        description: indicator.description || null,
-        unit_of_measure: indicator.unitOfMeasure,
-        data_type: normalizeIndicatorDataType(indicator.dataType),
-        target_value: Number.isFinite(parsedTarget) ? parsedTarget : 0,
-        baseline_value: Number.isFinite(parsedBaseline) ? parsedBaseline : 0,
-        baseline_date: indicator.baselineDate || null,
-        directionality: indicator.directionality || 'higher_is_better',
-        sector: indicator.sector || null,
-        frequency: indicator.frequency || null,
-        responsible_officer: indicator.responsibleOfficer || null,
-        calculation_formula: indicator.calculationFormula || null,
-        aggregation_type: indicator.aggregationType || 'Sum',
-        target_period: indicator.targetPeriod || 'cumulative',
-        status_thresholds: persistedThresholds || resolveStatusThresholds(indicator.statusThresholds)
-      };
-      const extendedRow = {
-        ...baseRow,
-        objective_id: indicator.objectiveId || null,
-        framework_level: indicator.frameworkLevel || null,
-        collection_method: indicator.collectionMethod || null,
-        pirs_metadata: indicator.pirsMetadata || {},
-        logframe_item_id: indicator.logframeItemId || null,
-        calculation_mode: indicator.calculationMode || 'manual_aggregate',
-        unit: indicator.unit || indicator.unitOfMeasure,
-        direction:
-          indicator.direction ||
-          (indicator.directionality === 'lower_is_better'
-            ? 'decrease'
-            : indicator.directionality === 'target_range'
-            ? 'maintain'
-            : 'increase')
-      };
+    const baseRow = {
+      id: resolvedId,
+      project_id: indicator.projectId,
+      code: indicator.code || null,
+      name: indicator.name,
+      description: indicator.description || null,
+      unit_of_measure: indicator.unitOfMeasure,
+      data_type: normalizeIndicatorDataType(indicator.dataType),
+      target_value: Number.isFinite(parsedTarget) ? parsedTarget : 0,
+      baseline_value: Number.isFinite(parsedBaseline) ? parsedBaseline : 0,
+      baseline_date: indicator.baselineDate || null,
+      directionality: indicator.directionality || 'higher_is_better',
+      sector: indicator.sector || null,
+      frequency: indicator.frequency || null,
+      responsible_officer: indicator.responsibleOfficer || null,
+      calculation_formula: indicator.calculationFormula || null,
+      aggregation_type: indicator.aggregationType || 'Sum',
+      target_period: indicator.targetPeriod || 'cumulative',
+      status_thresholds: persistedThresholds || resolveStatusThresholds(indicator.statusThresholds)
+    };
+    const extendedRow = {
+      ...baseRow,
+      objective_id: indicator.objectiveId || null,
+      framework_level: indicator.frameworkLevel || null,
+      collection_method: indicator.collectionMethod || null,
+      pirs_metadata: indicator.pirsMetadata || {},
+      logframe_item_id: indicator.logframeItemId || null,
+      calculation_mode: indicator.calculationMode || 'manual_aggregate',
+      unit: indicator.unit || indicator.unitOfMeasure,
+      direction:
+        indicator.direction ||
+        (indicator.directionality === 'lower_is_better'
+          ? 'decrease'
+          : indicator.directionality === 'target_range'
+          ? 'maintain'
+          : 'increase')
+    };
+
+    if (!supabase || isDeviceOffline()) {
+      await localFirstStore.putRecord({
+        entityType: 'indicators',
+        id: resolvedId,
+        projectId: indicator.projectId,
+        data: extendedRow,
+        queueOutbox: true
+      });
+      return { success: true, data: this.mapIndicatorRow(extendedRow), source: 'local' };
+    }
+
+    try {
       let { data: savedRow, error } = await supabase
         .from('indicators')
         .upsert(extendedRow)
@@ -632,6 +851,16 @@ class MealApiClient {
         error = retry.error;
       }
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.putRecord({
+            entityType: 'indicators',
+            id: resolvedId,
+            projectId: indicator.projectId,
+            data: extendedRow,
+            queueOutbox: true
+          });
+          return { success: true, data: this.mapIndicatorRow(extendedRow), source: 'local' };
+        }
         console.error('[ApiClient] Supabase save indicator error:', error.message);
         return { success: false, error: error.message };
       }
@@ -640,8 +869,26 @@ class MealApiClient {
         console.error('[ApiClient]', msg);
         return { success: false, error: msg };
       }
+      await localFirstStore.putRecord({
+        entityType: 'indicators',
+        id: savedRow.id,
+        projectId: savedRow.project_id,
+        data: savedRow,
+        queueOutbox: false,
+        synced: true
+      }).catch(() => {});
       return { success: true, data: this.mapIndicatorRow(savedRow), source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await localFirstStore.putRecord({
+          entityType: 'indicators',
+          id: resolvedId,
+          projectId: indicator.projectId,
+          data: extendedRow,
+          queueOutbox: true
+        });
+        return { success: true, data: this.mapIndicatorRow(extendedRow), source: 'local' };
+      }
       console.error('[ApiClient] Supabase save indicator exception:', e);
       return { success: false, error: e.message || 'Failed to save indicator.' };
     }
@@ -650,17 +897,27 @@ class MealApiClient {
   async deleteIndicator(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
     this.invalidateCache('indicators');
     this.invalidateCache('datapoints');
-    if (!supabase) {
-      return { success: false, error: 'Supabase client is not configured.' };
+    if (!supabase || isDeviceOffline()) {
+      await localFirstStore.deleteRecord({ entityType: 'indicators', id, queueOutbox: true });
+      return { success: true, data: { deleted: true }, source: 'local' };
     }
     try {
       const { error } = await supabase.from('indicators').delete().eq('id', id);
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.deleteRecord({ entityType: 'indicators', id, queueOutbox: true });
+          return { success: true, data: { deleted: true }, source: 'local' };
+        }
         console.error('[ApiClient] Supabase delete indicator error:', error.message);
         return { success: false, error: error.message };
       }
+      await localFirstStore.deleteRecord({ entityType: 'indicators', id, queueOutbox: false }).catch(() => {});
       return { success: true, data: { deleted: true }, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await localFirstStore.deleteRecord({ entityType: 'indicators', id, queueOutbox: true });
+        return { success: true, data: { deleted: true }, source: 'local' };
+      }
       console.warn('[ApiClient] Supabase delete indicator error:', e);
       return { success: false, error: e.message || 'Failed to delete indicator.' };
     }
@@ -738,8 +995,34 @@ class MealApiClient {
     if (cached) return { success: true, data: cached, source: 'supabase' };
 
     return this.dedupe(cacheKey, async () => {
-      if (!supabase) {
-        return { success: false, error: 'Supabase client is not configured.' };
+      const readLocalDataPoints = async (): Promise<ApiResponse<PaginatedResult<DataPoint>>> => {
+        let localRows = await localFirstStore.getAll(
+          'data_points',
+          params.projectId ? { projectId: params.projectId } : undefined
+        );
+        if (params.indicatorId) {
+          localRows = localRows.filter(r => r.data?.indicator_id === params.indicatorId || r.data?.indicatorId === params.indicatorId);
+        } else if (params.indicatorIds && params.indicatorIds.length > 0) {
+          const allowed = new Set(params.indicatorIds);
+          localRows = localRows.filter(r => allowed.has(r.data?.indicator_id) || allowed.has(r.data?.indicatorId));
+        }
+        const items = localRows.map(r => this.mapDataPointRow(r.data));
+        const sliced = items.slice(from, to + 1);
+        return {
+          success: true,
+          data: {
+            items: sliced,
+            totalCount: items.length,
+            page,
+            pageSize,
+            hasMore: from + sliced.length < items.length
+          },
+          source: 'local'
+        };
+      };
+
+      if (!supabase || isDeviceOffline()) {
+        return readLocalDataPoints();
       }
       try {
         let q = supabase
@@ -759,8 +1042,18 @@ class MealApiClient {
 
         const { data, error, count } = await q;
         if (error) {
+          if (isNetworkTransportError(error)) {
+            return readLocalDataPoints();
+          }
           console.warn('[ApiClient] Supabase data points error:', error.message);
           return { success: false, error: error.message };
+        }
+        if (Array.isArray(data) && data.length > 0) {
+          void localFirstStore.bulkCacheRemote({
+            entityType: 'data_points',
+            rows: data,
+            projectId: params.projectId
+          }).catch(() => {});
         }
         const items = (data || []).map(d => this.mapDataPointRow(d));
         const totalCount = typeof count === 'number' ? count : items.length;
@@ -774,6 +1067,9 @@ class MealApiClient {
         this.setCache(cacheKey, result);
         return { success: true, data: result, source: 'supabase' };
       } catch (e: any) {
+        if (isNetworkTransportError(e)) {
+          return readLocalDataPoints();
+        }
         console.warn('[ApiClient] Supabase data points query error:', e);
         return { success: false, error: e.message || 'Failed to load data points.' };
       }
@@ -823,44 +1119,28 @@ class MealApiClient {
 
   async saveDataPoint(dataPoint: DataPoint): Promise<ApiResponse<DataPoint>> {
     this.invalidateCache('datapoints');
-    if (!supabase) {
-      return { success: false, error: 'Supabase client is not configured.' };
+    const resolvedId = dataPoint.id || generateClientUuid();
+    let resolvedProjectId = dataPoint.projectId || null;
+
+    const rawStr = String(dataPoint.actualValue ?? '').trim();
+    const cleanedNum = rawStr === '' ? NaN : Number(rawStr.replace(/,/g, ''));
+    const isTextValue = typeof dataPoint.actualValue === 'string' && rawStr !== '' && isNaN(cleanedNum);
+
+    const safeTags: Record<string, any> = { ...(dataPoint.tags || {}) };
+    if (isTextValue) {
+      safeTags._textValue = dataPoint.actualValue;
     }
-    try {
-      let resolvedProjectId = dataPoint.projectId || null;
-      if (!resolvedProjectId && dataPoint.indicatorId) {
-        try {
-          const { data: indRow } = await supabase
-            .from('indicators')
-            .select('project_id')
-            .eq('id', dataPoint.indicatorId)
-            .maybeSingle();
-          if (indRow?.project_id) {
-            resolvedProjectId = indRow.project_id;
-          }
-        } catch {
-          // ignore lookup failure and allow explicit upsert error if RLS requires project_id
-        }
-      }
 
-      const rawStr = String(dataPoint.actualValue ?? '').trim();
-      const cleanedNum = rawStr === '' ? NaN : Number(rawStr.replace(/,/g, ''));
-      const isTextValue = typeof dataPoint.actualValue === 'string' && rawStr !== '' && isNaN(cleanedNum);
+    const safeDate =
+      dataPoint.collectionDate && /^\d{4}-\d{2}-\d{2}/.test(dataPoint.collectionDate)
+        ? dataPoint.collectionDate.slice(0, 10)
+        : new Date().toISOString().split('T')[0];
 
-      const safeTags: Record<string, any> = { ...(dataPoint.tags || {}) };
-      if (isTextValue) {
-        safeTags._textValue = dataPoint.actualValue;
-      }
-
-      const safeDate =
-        dataPoint.collectionDate && /^\d{4}-\d{2}-\d{2}/.test(dataPoint.collectionDate)
-          ? dataPoint.collectionDate.slice(0, 10)
-          : new Date().toISOString().split('T')[0];
-
+    const buildRows = (projId: string | null) => {
       const baseRow = {
-        id: dataPoint.id,
+        id: resolvedId,
         indicator_id: dataPoint.indicatorId,
-        project_id: resolvedProjectId,
+        project_id: projId,
         actual_value: isTextValue ? 0 : (isNaN(cleanedNum) ? 0 : cleanedNum),
         collection_date: safeDate,
         notes: dataPoint.notes || null,
@@ -876,7 +1156,42 @@ class MealApiClient {
         submission_id: dataPoint.submissionId || null,
         source_type: dataPoint.sourceType || (dataPoint.submissionId ? 'native_form' : 'manual')
       };
+      return { baseRow, extendedRow };
+    };
 
+    if (!supabase || isDeviceOffline()) {
+      if (!resolvedProjectId && dataPoint.indicatorId) {
+        const indLocal = (await localFirstStore.getAll('indicators')).find(r => r.id === dataPoint.indicatorId);
+        resolvedProjectId = indLocal?.projectId || null;
+      }
+      const { extendedRow } = buildRows(resolvedProjectId);
+      await localFirstStore.putRecord({
+        entityType: 'data_points',
+        id: resolvedId,
+        projectId: resolvedProjectId || undefined,
+        data: extendedRow,
+        queueOutbox: true
+      });
+      return { success: true, data: this.mapDataPointRow(extendedRow), source: 'local' };
+    }
+
+    try {
+      if (!resolvedProjectId && dataPoint.indicatorId) {
+        try {
+          const { data: indRow } = await supabase
+            .from('indicators')
+            .select('project_id')
+            .eq('id', dataPoint.indicatorId)
+            .maybeSingle();
+          if (indRow?.project_id) {
+            resolvedProjectId = indRow.project_id;
+          }
+        } catch {
+          // ignore lookup failure and allow explicit upsert error if RLS requires project_id
+        }
+      }
+
+      const { baseRow, extendedRow } = buildRows(resolvedProjectId);
       let { data: savedRow, error } = await supabase
         .from('data_points')
         .upsert(extendedRow)
@@ -894,6 +1209,16 @@ class MealApiClient {
       }
 
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.putRecord({
+            entityType: 'data_points',
+            id: resolvedId,
+            projectId: resolvedProjectId || undefined,
+            data: extendedRow,
+            queueOutbox: true
+          });
+          return { success: true, data: this.mapDataPointRow(extendedRow), source: 'local' };
+        }
         console.error('[ApiClient] Supabase save data point error:', error.message);
         return { success: false, error: error.message };
       }
@@ -904,8 +1229,27 @@ class MealApiClient {
         return { success: false, error: msg };
       }
 
+      await localFirstStore.putRecord({
+        entityType: 'data_points',
+        id: savedRow.id,
+        projectId: savedRow.project_id || undefined,
+        data: savedRow,
+        queueOutbox: false,
+        synced: true
+      }).catch(() => {});
       return { success: true, data: this.mapDataPointRow(savedRow), source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        const { extendedRow } = buildRows(resolvedProjectId);
+        await localFirstStore.putRecord({
+          entityType: 'data_points',
+          id: resolvedId,
+          projectId: resolvedProjectId || undefined,
+          data: extendedRow,
+          queueOutbox: true
+        });
+        return { success: true, data: this.mapDataPointRow(extendedRow), source: 'local' };
+      }
       console.error('[ApiClient] Supabase save data point exception:', e);
       return { success: false, error: e.message || 'Failed to save data point.' };
     }
@@ -913,17 +1257,27 @@ class MealApiClient {
 
   async deleteDataPoint(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
     this.invalidateCache('datapoints');
-    if (!supabase) {
-      return { success: false, error: 'Supabase client is not configured.' };
+    if (!supabase || isDeviceOffline()) {
+      await localFirstStore.deleteRecord({ entityType: 'data_points', id, queueOutbox: true });
+      return { success: true, data: { deleted: true }, source: 'local' };
     }
     try {
       const { error } = await supabase.from('data_points').delete().eq('id', id);
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.deleteRecord({ entityType: 'data_points', id, queueOutbox: true });
+          return { success: true, data: { deleted: true }, source: 'local' };
+        }
         console.error('[ApiClient] Supabase delete data point error:', error.message);
         return { success: false, error: error.message };
       }
+      await localFirstStore.deleteRecord({ entityType: 'data_points', id, queueOutbox: false }).catch(() => {});
       return { success: true, data: { deleted: true }, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await localFirstStore.deleteRecord({ entityType: 'data_points', id, queueOutbox: true });
+        return { success: true, data: { deleted: true }, source: 'local' };
+      }
       console.warn('[ApiClient] Supabase delete data point error:', e);
       return { success: false, error: e.message || 'Failed to delete data point.' };
     }
@@ -931,161 +1285,363 @@ class MealApiClient {
 
   // ==================== FRAMEWORKS ====================
   async getTheoryOfChange(projectId: string): Promise<TheoryOfChangeFramework | null> {
-    if (!supabase) return null;
-    const { data, error } = await supabase.from('theories_of_change').select('*').eq('project_id', projectId).maybeSingle();
-    if (error) {
-      console.warn('[ApiClient] Supabase ToC query error:', error.message);
-      throw new Error(error.message);
-    }
-    if (!data) return null;
-    return {
-      id: data.id,
-      projectId: data.project_id,
-      inputs: data.inputs || '',
-      activities: data.activities || '',
-      outputs: data.outputs || '',
-      outcomes: data.outcomes || '',
-      impact: data.impact || '',
-      assumptions: data.assumptions || '',
-      lastUpdated: data.last_updated
+    const readLocal = async (): Promise<TheoryOfChangeFramework | null> => {
+      const row = (await localFirstStore.getAll('frameworks', { projectId })).find(
+        r => r.id === `toc_${projectId}` || r.data?.frameworkKind === 'toc'
+      );
+      if (!row) return null;
+      const d = row.data;
+      return {
+        id: d.id,
+        projectId: d.project_id || d.projectId || projectId,
+        inputs: d.inputs || '',
+        activities: d.activities || '',
+        outputs: d.outputs || '',
+        outcomes: d.outcomes || '',
+        impact: d.impact || '',
+        assumptions: d.assumptions || '',
+        lastUpdated: d.last_updated || d.lastUpdated || row.updatedAt
+      };
     };
+
+    if (!supabase || isDeviceOffline()) return readLocal();
+    try {
+      const { data, error } = await supabase.from('theories_of_change').select('*').eq('project_id', projectId).maybeSingle();
+      if (error) {
+        if (isNetworkTransportError(error)) return readLocal();
+        console.warn('[ApiClient] Supabase ToC query error:', error.message);
+        throw new Error(error.message);
+      }
+      if (!data) return null;
+      await localFirstStore.putRecord({
+        entityType: 'frameworks',
+        id: `toc_${projectId}`,
+        tableName: 'theories_of_change',
+        projectId,
+        data: { ...data, frameworkKind: 'toc' },
+        queueOutbox: false,
+        synced: true
+      }).catch(() => {});
+      return {
+        id: data.id,
+        projectId: data.project_id,
+        inputs: data.inputs || '',
+        activities: data.activities || '',
+        outputs: data.outputs || '',
+        outcomes: data.outcomes || '',
+        impact: data.impact || '',
+        assumptions: data.assumptions || '',
+        lastUpdated: data.last_updated
+      };
+    } catch (e: any) {
+      if (isNetworkTransportError(e)) return readLocal();
+      throw e;
+    }
   }
 
   async saveTheoryOfChange(data: TheoryOfChangeFramework): Promise<ApiResponse<null>> {
-    if (!supabase) {
-      return { success: false, error: 'Database client is unavailable.' };
+    const payload = {
+      id: data.id || `toc_${data.projectId}`,
+      project_id: data.projectId,
+      inputs: data.inputs,
+      activities: data.activities,
+      outputs: data.outputs,
+      outcomes: data.outcomes,
+      impact: data.impact,
+      assumptions: data.assumptions,
+      last_updated: new Date().toISOString()
+    };
+    const saveLocal = async () => {
+      await localFirstStore.putRecord({
+        entityType: 'frameworks',
+        id: `toc_${data.projectId}`,
+        tableName: 'theories_of_change',
+        onConflict: 'project_id',
+        projectId: data.projectId,
+        data: payload,
+        queueOutbox: true
+      });
+    };
+    if (!supabase || isDeviceOffline()) {
+      await saveLocal();
+      return { success: true, data: null, source: 'local' };
     }
     try {
-      const { error } = await supabase.from('theories_of_change').upsert({
-        id: data.id || `toc_${data.projectId}`,
-        project_id: data.projectId,
-        inputs: data.inputs,
-        activities: data.activities,
-        outputs: data.outputs,
-        outcomes: data.outcomes,
-        impact: data.impact,
-        assumptions: data.assumptions,
-        last_updated: new Date().toISOString()
-      }, { onConflict: 'project_id' });
+      const { error } = await supabase.from('theories_of_change').upsert(payload, { onConflict: 'project_id' });
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await saveLocal();
+          return { success: true, data: null, source: 'local' };
+        }
         return { success: false, error: error.message };
       }
+      await localFirstStore.putRecord({
+        entityType: 'frameworks',
+        id: `toc_${data.projectId}`,
+        tableName: 'theories_of_change',
+        projectId: data.projectId,
+        data: { ...payload, frameworkKind: 'toc' },
+        queueOutbox: false,
+        synced: true
+      }).catch(() => {});
       return { success: true, data: null, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await saveLocal();
+        return { success: true, data: null, source: 'local' };
+      }
       console.warn('[ApiClient] Supabase save ToC error:', e);
       return { success: false, error: e.message || 'Failed to save Theory of Change.' };
     }
   }
 
   async getLogFrame(projectId: string): Promise<LogFrameFramework | null> {
-    if (!supabase) return null;
-    const { data, error } = await supabase.from('logical_frameworks').select('*').eq('project_id', projectId).maybeSingle();
-    if (error) {
-      console.warn('[ApiClient] Supabase LogFrame query error:', error.message);
-      throw new Error(error.message);
-    }
-    if (!data) return null;
-    return {
-      id: data.id,
-      projectId: data.project_id,
-      goal: data.goal || '',
-      outcomes: data.outcomes || '',
-      outputs: data.outputs || '',
-      activities: data.activities || '',
-      goalIndicators: data.goal_indicators || '',
-      outcomeIndicators: data.outcome_indicators || '',
-      outputIndicators: data.output_indicators || '',
-      activityIndicators: data.activity_indicators || '',
-      goalMov: data.goal_mov || '',
-      outcomeMov: data.outcome_mov || '',
-      outputMov: data.output_mov || '',
-      activityMov: data.activity_mov || '',
-      goalAssumptions: data.goal_assumptions || '',
-      outcomeAssumptions: data.outcome_assumptions || '',
-      outputAssumptions: data.output_assumptions || '',
-      activityAssumptions: data.activity_assumptions || '',
-      lastUpdated: data.last_updated
+    const readLocal = async (): Promise<LogFrameFramework | null> => {
+      const row = (await localFirstStore.getAll('frameworks', { projectId })).find(
+        r => r.id === `lf_${projectId}` || r.data?.frameworkKind === 'logframe'
+      );
+      if (!row) return null;
+      const d = row.data;
+      return {
+        id: d.id,
+        projectId: d.project_id || d.projectId || projectId,
+        goal: d.goal || '',
+        outcomes: d.outcomes || '',
+        outputs: d.outputs || '',
+        activities: d.activities || '',
+        goalIndicators: d.goal_indicators || '',
+        outcomeIndicators: d.outcome_indicators || '',
+        outputIndicators: d.output_indicators || '',
+        activityIndicators: d.activity_indicators || '',
+        goalMov: d.goal_mov || '',
+        outcomeMov: d.outcome_mov || '',
+        outputMov: d.output_mov || '',
+        activityMov: d.activity_mov || '',
+        goalAssumptions: d.goal_assumptions || '',
+        outcomeAssumptions: d.outcome_assumptions || '',
+        outputAssumptions: d.output_assumptions || '',
+        activityAssumptions: d.activity_assumptions || '',
+        lastUpdated: d.last_updated || d.lastUpdated || row.updatedAt
+      };
     };
+
+    if (!supabase || isDeviceOffline()) return readLocal();
+    try {
+      const { data, error } = await supabase.from('logical_frameworks').select('*').eq('project_id', projectId).maybeSingle();
+      if (error) {
+        if (isNetworkTransportError(error)) return readLocal();
+        console.warn('[ApiClient] Supabase LogFrame query error:', error.message);
+        throw new Error(error.message);
+      }
+      if (!data) return null;
+      await localFirstStore.putRecord({
+        entityType: 'frameworks',
+        id: `lf_${projectId}`,
+        tableName: 'logical_frameworks',
+        projectId,
+        data: { ...data, frameworkKind: 'logframe' },
+        queueOutbox: false,
+        synced: true
+      }).catch(() => {});
+      return {
+        id: data.id,
+        projectId: data.project_id,
+        goal: data.goal || '',
+        outcomes: data.outcomes || '',
+        outputs: data.outputs || '',
+        activities: data.activities || '',
+        goalIndicators: data.goal_indicators || '',
+        outcomeIndicators: data.outcome_indicators || '',
+        outputIndicators: data.output_indicators || '',
+        activityIndicators: data.activity_indicators || '',
+        goalMov: data.goal_mov || '',
+        outcomeMov: data.outcome_mov || '',
+        outputMov: data.output_mov || '',
+        activityMov: data.activity_mov || '',
+        goalAssumptions: data.goal_assumptions || '',
+        outcomeAssumptions: data.outcome_assumptions || '',
+        outputAssumptions: data.output_assumptions || '',
+        activityAssumptions: data.activity_assumptions || '',
+        lastUpdated: data.last_updated
+      };
+    } catch (e: any) {
+      if (isNetworkTransportError(e)) return readLocal();
+      throw e;
+    }
   }
 
   async saveLogFrame(data: LogFrameFramework): Promise<ApiResponse<null>> {
-    if (!supabase) {
-      return { success: false, error: 'Database client is unavailable.' };
+    const payload = {
+      id: data.id || `lf_${data.projectId}`,
+      project_id: data.projectId,
+      goal: data.goal,
+      outcomes: data.outcomes,
+      outputs: data.outputs,
+      activities: data.activities,
+      goal_indicators: data.goalIndicators,
+      outcome_indicators: data.outcomeIndicators,
+      output_indicators: data.outputIndicators,
+      activity_indicators: data.activityIndicators,
+      goal_mov: data.goalMov,
+      outcome_mov: data.outcomeMov,
+      output_mov: data.outputMov,
+      activity_mov: data.activityMov,
+      goal_assumptions: data.goalAssumptions,
+      outcome_assumptions: data.outcomeAssumptions,
+      output_assumptions: data.outputAssumptions,
+      activity_assumptions: data.activityAssumptions,
+      last_updated: new Date().toISOString()
+    };
+    const saveLocal = async () => {
+      await localFirstStore.putRecord({
+        entityType: 'frameworks',
+        id: `lf_${data.projectId}`,
+        tableName: 'logical_frameworks',
+        onConflict: 'project_id',
+        projectId: data.projectId,
+        data: payload,
+        queueOutbox: true
+      });
+    };
+    if (!supabase || isDeviceOffline()) {
+      await saveLocal();
+      return { success: true, data: null, source: 'local' };
     }
     try {
-      const { error } = await supabase.from('logical_frameworks').upsert({
-        id: data.id || `lf_${data.projectId}`,
-        project_id: data.projectId,
-        goal: data.goal,
-        outcomes: data.outcomes,
-        outputs: data.outputs,
-        activities: data.activities,
-        goal_indicators: data.goalIndicators,
-        outcome_indicators: data.outcomeIndicators,
-        output_indicators: data.outputIndicators,
-        activity_indicators: data.activityIndicators,
-        goal_mov: data.goalMov,
-        outcome_mov: data.outcomeMov,
-        output_mov: data.outputMov,
-        activity_mov: data.activityMov,
-        goal_assumptions: data.goalAssumptions,
-        outcome_assumptions: data.outcomeAssumptions,
-        output_assumptions: data.outputAssumptions,
-        activity_assumptions: data.activityAssumptions,
-        last_updated: new Date().toISOString()
-      }, { onConflict: 'project_id' });
+      const { error } = await supabase.from('logical_frameworks').upsert(payload, { onConflict: 'project_id' });
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await saveLocal();
+          return { success: true, data: null, source: 'local' };
+        }
         return { success: false, error: error.message };
       }
+      await localFirstStore.putRecord({
+        entityType: 'frameworks',
+        id: `lf_${data.projectId}`,
+        tableName: 'logical_frameworks',
+        projectId: data.projectId,
+        data: { ...payload, frameworkKind: 'logframe' },
+        queueOutbox: false,
+        synced: true
+      }).catch(() => {});
       return { success: true, data: null, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await saveLocal();
+        return { success: true, data: null, source: 'local' };
+      }
       console.warn('[ApiClient] Supabase save LogFrame error:', e);
       return { success: false, error: e.message || 'Failed to save LogFrame.' };
     }
   }
 
   async getResultsChain(projectId: string): Promise<ResultsChainFramework | null> {
-    if (!supabase) return null;
-    const { data, error } = await supabase.from('results_chains').select('*').eq('project_id', projectId).maybeSingle();
-    if (error) {
-      console.warn('[ApiClient] Supabase Results Chain query error:', error.message);
-      throw new Error(error.message);
-    }
-    if (!data) return null;
-    return {
-      id: data.id,
-      projectId: data.project_id,
-      inputs: data.inputs || '',
-      activities: data.activities || '',
-      outputs: data.outputs || '',
-      shortTermOutcomes: data.short_term_outcomes || '',
-      mediumTermOutcomes: data.medium_term_outcomes || '',
-      longTermImpact: data.long_term_impact || '',
-      lastUpdated: data.last_updated
+    const readLocal = async (): Promise<ResultsChainFramework | null> => {
+      const row = (await localFirstStore.getAll('frameworks', { projectId })).find(
+        r => r.id === `rc_${projectId}` || r.data?.frameworkKind === 'results_chain'
+      );
+      if (!row) return null;
+      const d = row.data;
+      return {
+        id: d.id,
+        projectId: d.project_id || d.projectId || projectId,
+        inputs: d.inputs || '',
+        activities: d.activities || '',
+        outputs: d.outputs || '',
+        shortTermOutcomes: d.short_term_outcomes || '',
+        mediumTermOutcomes: d.medium_term_outcomes || '',
+        longTermImpact: d.long_term_impact || '',
+        lastUpdated: d.last_updated || d.lastUpdated || row.updatedAt
+      };
     };
+
+    if (!supabase || isDeviceOffline()) return readLocal();
+    try {
+      const { data, error } = await supabase.from('results_chains').select('*').eq('project_id', projectId).maybeSingle();
+      if (error) {
+        if (isNetworkTransportError(error)) return readLocal();
+        console.warn('[ApiClient] Supabase Results Chain query error:', error.message);
+        throw new Error(error.message);
+      }
+      if (!data) return null;
+      await localFirstStore.putRecord({
+        entityType: 'frameworks',
+        id: `rc_${projectId}`,
+        tableName: 'results_chains',
+        projectId,
+        data: { ...data, frameworkKind: 'results_chain' },
+        queueOutbox: false,
+        synced: true
+      }).catch(() => {});
+      return {
+        id: data.id,
+        projectId: data.project_id,
+        inputs: data.inputs || '',
+        activities: data.activities || '',
+        outputs: data.outputs || '',
+        shortTermOutcomes: data.short_term_outcomes || '',
+        mediumTermOutcomes: data.medium_term_outcomes || '',
+        longTermImpact: data.long_term_impact || '',
+        lastUpdated: data.last_updated
+      };
+    } catch (e: any) {
+      if (isNetworkTransportError(e)) return readLocal();
+      throw e;
+    }
   }
 
   async saveResultsChain(data: ResultsChainFramework): Promise<ApiResponse<null>> {
-    if (!supabase) {
-      return { success: false, error: 'Database client is unavailable.' };
+    const payload = {
+      id: data.id || `rc_${data.projectId}`,
+      project_id: data.projectId,
+      inputs: data.inputs,
+      activities: data.activities,
+      outputs: data.outputs,
+      short_term_outcomes: data.shortTermOutcomes,
+      medium_term_outcomes: data.mediumTermOutcomes,
+      long_term_impact: data.longTermImpact,
+      last_updated: new Date().toISOString()
+    };
+    const saveLocal = async () => {
+      await localFirstStore.putRecord({
+        entityType: 'frameworks',
+        id: `rc_${data.projectId}`,
+        tableName: 'results_chains',
+        onConflict: 'project_id',
+        projectId: data.projectId,
+        data: payload,
+        queueOutbox: true
+      });
+    };
+    if (!supabase || isDeviceOffline()) {
+      await saveLocal();
+      return { success: true, data: null, source: 'local' };
     }
     try {
-      const { error } = await supabase.from('results_chains').upsert({
-        id: data.id || `rc_${data.projectId}`,
-        project_id: data.projectId,
-        inputs: data.inputs,
-        activities: data.activities,
-        outputs: data.outputs,
-        short_term_outcomes: data.shortTermOutcomes,
-        medium_term_outcomes: data.mediumTermOutcomes,
-        long_term_impact: data.longTermImpact,
-        last_updated: new Date().toISOString()
-      }, { onConflict: 'project_id' });
+      const { error } = await supabase.from('results_chains').upsert(payload, { onConflict: 'project_id' });
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await saveLocal();
+          return { success: true, data: null, source: 'local' };
+        }
         return { success: false, error: error.message };
       }
+      await localFirstStore.putRecord({
+        entityType: 'frameworks',
+        id: `rc_${data.projectId}`,
+        tableName: 'results_chains',
+        projectId: data.projectId,
+        data: { ...payload, frameworkKind: 'results_chain' },
+        queueOutbox: false,
+        synced: true
+      }).catch(() => {});
       return { success: true, data: null, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await saveLocal();
+        return { success: true, data: null, source: 'local' };
+      }
       console.warn('[ApiClient] Supabase save Results Chain error:', e);
       return { success: false, error: e.message || 'Failed to save Results Chain.' };
     }
@@ -1609,16 +2165,43 @@ class MealApiClient {
 
   // ==================== SUCCESS STORIES & LESSONS ====================
   async getSuccessStories(projectId?: string): Promise<ApiResponse<SuccessStory[]>> {
-    if (!supabase) {
-      return { success: false, error: 'Supabase client is not configured.' };
-    }
+    const readLocal = async (): Promise<ApiResponse<SuccessStory[]>> => {
+      const rows = await localFirstStore.getAll('success_stories', projectId ? { projectId } : undefined);
+      const mapped: SuccessStory[] = rows.map(r => {
+        const d = r.data;
+        const story: SuccessStory = {
+          id: d.id,
+          projectId: d.project_id || d.projectId,
+          title: d.title || '',
+          narrative: d.story_text || d.narrative || '',
+          dateAdded: d.date_added || d.dateAdded || new Date().toISOString().split('T')[0]
+        };
+        if (d.narrator_name) story.narratorName = d.narrator_name;
+        if (d.location_name) story.locationName = d.location_name;
+        if (d.gps_lat !== null && d.gps_lat !== undefined) story.gpsLat = Number(d.gps_lat);
+        if (d.gps_lng !== null && d.gps_lng !== undefined) story.gpsLng = Number(d.gps_lng);
+        if (Array.isArray(d.image_urls) && d.image_urls.length > 0) story.imageUrls = d.image_urls;
+        if (Array.isArray(d.audio_urls) && d.audio_urls.length > 0) story.audioUrls = d.audio_urls;
+        if (d.linked_submission_id) story.linkedSubmissionId = d.linked_submission_id;
+        if (d.captured_at) story.capturedAt = d.captured_at;
+        if (d.created_by) story.createdBy = d.created_by;
+        return story;
+      });
+      return { success: true, data: mapped, source: 'local' };
+    };
+
+    if (!supabase || isDeviceOffline()) return readLocal();
     try {
       let q = supabase.from('success_stories').select('*').order('date_added', { ascending: false });
       if (projectId) q = q.eq('project_id', projectId);
       const { data, error } = await q;
       if (error) {
+        if (isNetworkTransportError(error)) return readLocal();
         console.warn('[ApiClient] Supabase success stories error:', error.message);
         return { success: false, error: error.message };
+      }
+      if (Array.isArray(data) && data.length > 0) {
+        void localFirstStore.bulkCacheRemote({ entityType: 'success_stories', rows: data, projectId }).catch(() => {});
       }
       const mapped: SuccessStory[] = (data || []).map((d: any) => {
         const story: SuccessStory = {
@@ -1641,101 +2224,157 @@ class MealApiClient {
       });
       return { success: true, data: mapped, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) return readLocal();
       console.warn('[ApiClient] Supabase success stories error:', e);
       return { success: false, error: e.message || 'Failed to load success stories.' };
     }
   }
 
   async saveSuccessStory(story: SuccessStory): Promise<ApiResponse<SuccessStory>> {
-    if (!supabase) {
-      return { success: false, error: 'Supabase client is not configured.' };
+    const resolvedStory: SuccessStory = { ...story, id: story.id || generateClientUuid() };
+    const baseRow = {
+      id: resolvedStory.id,
+      project_id: resolvedStory.projectId,
+      title: resolvedStory.title,
+      narrative: resolvedStory.narrative,
+      date_added: resolvedStory.dateAdded || new Date().toISOString().split('T')[0]
+    };
+    const hasExtendedFields = Boolean(
+      resolvedStory.narratorName ||
+        resolvedStory.locationName ||
+        (resolvedStory.gpsLat !== undefined && resolvedStory.gpsLat !== null) ||
+        (resolvedStory.gpsLng !== undefined && resolvedStory.gpsLng !== null) ||
+        (resolvedStory.imageUrls && resolvedStory.imageUrls.length > 0) ||
+        (resolvedStory.audioUrls && resolvedStory.audioUrls.length > 0) ||
+        resolvedStory.linkedSubmissionId ||
+        resolvedStory.capturedAt ||
+        resolvedStory.createdBy
+    );
+    const extendedRow = {
+      ...baseRow,
+      story_text: resolvedStory.narrative,
+      narrator_name: resolvedStory.narratorName || null,
+      location_name: resolvedStory.locationName || null,
+      gps_lat: resolvedStory.gpsLat ?? null,
+      gps_lng: resolvedStory.gpsLng ?? null,
+      image_urls: Array.isArray(resolvedStory.imageUrls) ? resolvedStory.imageUrls : [],
+      audio_urls: Array.isArray(resolvedStory.audioUrls) ? resolvedStory.audioUrls : [],
+      linked_submission_id: resolvedStory.linkedSubmissionId || null,
+      captured_at: resolvedStory.capturedAt || new Date().toISOString(),
+      created_by: resolvedStory.createdBy || null
+    };
+    const saveLocal = async () => {
+      await localFirstStore.putRecord({
+        entityType: 'success_stories',
+        id: resolvedStory.id,
+        projectId: resolvedStory.projectId,
+        data: hasExtendedFields ? extendedRow : baseRow,
+        queueOutbox: true
+      });
+    };
+
+    if (!supabase || isDeviceOffline()) {
+      await saveLocal();
+      return { success: true, data: resolvedStory, source: 'local' };
     }
     try {
-      const baseRow = {
-        id: story.id,
-        project_id: story.projectId,
-        title: story.title,
-        narrative: story.narrative,
-        date_added: story.dateAdded || new Date().toISOString().split('T')[0]
-      };
-      const hasExtendedFields = Boolean(
-        story.narratorName ||
-          story.locationName ||
-          (story.gpsLat !== undefined && story.gpsLat !== null) ||
-          (story.gpsLng !== undefined && story.gpsLng !== null) ||
-          (story.imageUrls && story.imageUrls.length > 0) ||
-          (story.audioUrls && story.audioUrls.length > 0) ||
-          story.linkedSubmissionId ||
-          story.capturedAt ||
-          story.createdBy
-      );
-
       if (!hasExtendedFields) {
         const { error } = await supabase.from('success_stories').upsert(baseRow);
         if (error) {
+          if (isNetworkTransportError(error)) {
+            await saveLocal();
+            return { success: true, data: resolvedStory, source: 'local' };
+          }
           console.error('[ApiClient] Supabase save story error:', error.message);
           return { success: false, error: error.message };
         }
-        return { success: true, data: story, source: 'supabase' };
+        await localFirstStore.putRecord({ entityType: 'success_stories', id: resolvedStory.id, projectId: resolvedStory.projectId, data: baseRow, queueOutbox: false, synced: true }).catch(() => {});
+        return { success: true, data: resolvedStory, source: 'supabase' };
       }
 
-      const extendedRow = {
-        ...baseRow,
-        story_text: story.narrative,
-        narrator_name: story.narratorName || null,
-        location_name: story.locationName || null,
-        gps_lat: story.gpsLat ?? null,
-        gps_lng: story.gpsLng ?? null,
-        image_urls: Array.isArray(story.imageUrls) ? story.imageUrls : [],
-        audio_urls: Array.isArray(story.audioUrls) ? story.audioUrls : [],
-        linked_submission_id: story.linkedSubmissionId || null,
-        captured_at: story.capturedAt || new Date().toISOString(),
-        created_by: story.createdBy || null
-      };
       let { error } = await supabase.from('success_stories').upsert(extendedRow);
       if (error && isMissingColumnError(error)) {
         const retry = await supabase.from('success_stories').upsert(baseRow);
         error = retry.error;
       }
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await saveLocal();
+          return { success: true, data: resolvedStory, source: 'local' };
+        }
         console.error('[ApiClient] Supabase save story error:', error.message);
         return { success: false, error: error.message };
       }
-      return { success: true, data: story, source: 'supabase' };
+      await localFirstStore.putRecord({ entityType: 'success_stories', id: resolvedStory.id, projectId: resolvedStory.projectId, data: extendedRow, queueOutbox: false, synced: true }).catch(() => {});
+      return { success: true, data: resolvedStory, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await saveLocal();
+        return { success: true, data: resolvedStory, source: 'local' };
+      }
       console.warn('[ApiClient] Supabase save story error:', e);
       return { success: false, error: e.message || 'Failed to save success story.' };
     }
   }
 
   async deleteSuccessStory(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
-    if (!supabase) {
-      return { success: false, error: 'Supabase client is not configured.' };
+    if (!supabase || isDeviceOffline()) {
+      await localFirstStore.deleteRecord({ entityType: 'success_stories', id, queueOutbox: true });
+      return { success: true, data: { deleted: true }, source: 'local' };
     }
     try {
       const { error } = await supabase.from('success_stories').delete().eq('id', id);
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.deleteRecord({ entityType: 'success_stories', id, queueOutbox: true });
+          return { success: true, data: { deleted: true }, source: 'local' };
+        }
         console.error('[ApiClient] Supabase delete story error:', error.message);
         return { success: false, error: error.message };
       }
+      await localFirstStore.deleteRecord({ entityType: 'success_stories', id, queueOutbox: false }).catch(() => {});
       return { success: true, data: { deleted: true }, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await localFirstStore.deleteRecord({ entityType: 'success_stories', id, queueOutbox: true });
+        return { success: true, data: { deleted: true }, source: 'local' };
+      }
       console.warn('[ApiClient] Supabase delete story error:', e);
       return { success: false, error: e.message || 'Failed to delete success story.' };
     }
   }
 
   async getLessonsLearned(projectId?: string): Promise<ApiResponse<LessonLearned[]>> {
-    if (!supabase) {
-      return { success: false, error: 'Supabase client is not configured.' };
-    }
+    const readLocal = async (): Promise<ApiResponse<LessonLearned[]>> => {
+      const rows = await localFirstStore.getAll('lessons_learned', projectId ? { projectId } : undefined);
+      const mapped: LessonLearned[] = rows.map(r => {
+        const d = r.data;
+        return {
+          id: d.id,
+          projectId: d.project_id || d.projectId,
+          title: d.title || '',
+          description: d.description || '',
+          category: (['Positive', 'Negative', 'Neutral', 'Observation', 'Recommendation'].includes(d.category)
+            ? d.category
+            : 'Observation') as LessonLearned['category'],
+          dateDocumented: d.date_documented || d.dateDocumented || new Date().toISOString().split('T')[0]
+        };
+      });
+      return { success: true, data: mapped, source: 'local' };
+    };
+
+    if (!supabase || isDeviceOffline()) return readLocal();
     try {
       let q = supabase.from('lessons_learned').select('*').order('date_documented', { ascending: false });
       if (projectId) q = q.eq('project_id', projectId);
       const { data, error } = await q;
       if (error) {
+        if (isNetworkTransportError(error)) return readLocal();
         console.warn('[ApiClient] Supabase lessons error:', error.message);
         return { success: false, error: error.message };
+      }
+      if (Array.isArray(data) && data.length > 0) {
+        void localFirstStore.bulkCacheRemote({ entityType: 'lessons_learned', rows: data, projectId }).catch(() => {});
       }
       const mapped: LessonLearned[] = (data || []).map((d: any) => ({
         id: d.id,
@@ -1749,48 +2388,70 @@ class MealApiClient {
       }));
       return { success: true, data: mapped, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) return readLocal();
       console.warn('[ApiClient] Supabase lessons error:', e);
       return { success: false, error: e.message || 'Failed to load lessons learned.' };
     }
   }
 
   async saveLessonLearned(lesson: LessonLearned): Promise<ApiResponse<LessonLearned>> {
-    if (!supabase) {
-      return { success: false, error: 'Supabase client is not configured.' };
+    const resolvedLesson: LessonLearned = { ...lesson, id: lesson.id || generateClientUuid() };
+    const row = {
+      id: resolvedLesson.id,
+      project_id: resolvedLesson.projectId,
+      title: resolvedLesson.title,
+      description: resolvedLesson.description,
+      category: resolvedLesson.category,
+      date_documented: resolvedLesson.dateDocumented || new Date().toISOString().split('T')[0]
+    };
+    if (!supabase || isDeviceOffline()) {
+      await localFirstStore.putRecord({ entityType: 'lessons_learned', id: resolvedLesson.id, projectId: resolvedLesson.projectId, data: row, queueOutbox: true });
+      return { success: true, data: resolvedLesson, source: 'local' };
     }
     try {
-      const row = {
-        id: lesson.id,
-        project_id: lesson.projectId,
-        title: lesson.title,
-        description: lesson.description,
-        category: lesson.category,
-        date_documented: lesson.dateDocumented || new Date().toISOString().split('T')[0]
-      };
       const { error } = await supabase.from('lessons_learned').upsert(row);
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.putRecord({ entityType: 'lessons_learned', id: resolvedLesson.id, projectId: resolvedLesson.projectId, data: row, queueOutbox: true });
+          return { success: true, data: resolvedLesson, source: 'local' };
+        }
         console.error('[ApiClient] Supabase save lesson error:', error.message);
         return { success: false, error: error.message };
       }
-      return { success: true, data: lesson, source: 'supabase' };
+      await localFirstStore.putRecord({ entityType: 'lessons_learned', id: resolvedLesson.id, projectId: resolvedLesson.projectId, data: row, queueOutbox: false, synced: true }).catch(() => {});
+      return { success: true, data: resolvedLesson, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await localFirstStore.putRecord({ entityType: 'lessons_learned', id: resolvedLesson.id, projectId: resolvedLesson.projectId, data: row, queueOutbox: true });
+        return { success: true, data: resolvedLesson, source: 'local' };
+      }
       console.warn('[ApiClient] Supabase save lesson error:', e);
       return { success: false, error: e.message || 'Failed to save lesson learned.' };
     }
   }
 
   async deleteLessonLearned(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
-    if (!supabase) {
-      return { success: false, error: 'Supabase client is not configured.' };
+    if (!supabase || isDeviceOffline()) {
+      await localFirstStore.deleteRecord({ entityType: 'lessons_learned', id, queueOutbox: true });
+      return { success: true, data: { deleted: true }, source: 'local' };
     }
     try {
       const { error } = await supabase.from('lessons_learned').delete().eq('id', id);
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.deleteRecord({ entityType: 'lessons_learned', id, queueOutbox: true });
+          return { success: true, data: { deleted: true }, source: 'local' };
+        }
         console.error('[ApiClient] Supabase delete lesson error:', error.message);
         return { success: false, error: error.message };
       }
+      await localFirstStore.deleteRecord({ entityType: 'lessons_learned', id, queueOutbox: false }).catch(() => {});
       return { success: true, data: { deleted: true }, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await localFirstStore.deleteRecord({ entityType: 'lessons_learned', id, queueOutbox: true });
+        return { success: true, data: { deleted: true }, source: 'local' };
+      }
       console.warn('[ApiClient] Supabase delete lesson error:', e);
       return { success: false, error: e.message || 'Failed to delete lesson learned.' };
     }
@@ -2575,7 +3236,29 @@ class MealApiClient {
 
   // ==================== V3 FLEXIBLE LOGFRAME ITEMS ====================
   async getLogframeItems(projectId: string): Promise<ApiResponse<LogframeItem[]>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    const readLocal = async (): Promise<LogframeItem[]> => {
+      const localRows = await localFirstStore.getAll('logframe_items', { projectId });
+      return localRows
+        .map(r => r.data)
+        .map((d: any) => ({
+          id: d.id,
+          projectId: d.project_id || d.projectId || projectId,
+          parentId: d.parent_id ?? d.parentId ?? null,
+          levelType: d.level_type || d.levelType || 'outcome',
+          title: d.title || '',
+          description: d.description || '',
+          assumptions: d.assumptions || '',
+          sortOrder: Number(d.sort_order ?? d.sortOrder) || 0,
+          createdAt: d.created_at || d.createdAt,
+          updatedAt: d.updated_at || d.updatedAt
+        }))
+        .sort((a, b) => a.sortOrder - b.sortOrder || String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+    };
+
+    if (!supabase || isDeviceOffline()) {
+      const local = await readLocal();
+      return { success: true, data: local, source: 'local' };
+    }
     try {
       const { data, error } = await supabase
         .from('logframe_items')
@@ -2584,10 +3267,16 @@ class MealApiClient {
         .order('sort_order', { ascending: true })
         .order('created_at', { ascending: true });
       if (error) {
+        if (isNetworkTransportError(error)) {
+          return { success: true, data: await readLocal(), source: 'local' };
+        }
         if (isMissingTableError(error)) {
           return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
         }
         return { success: false, error: error.message };
+      }
+      if (data && data.length > 0) {
+        void localFirstStore.bulkCacheRemote({ entityType: 'logframe_items', rows: data, projectId });
       }
       const mapped: LogframeItem[] = (data || []).map((d: any) => ({
         id: d.id,
@@ -2603,30 +3292,67 @@ class MealApiClient {
       }));
       return { success: true, data: mapped, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        return { success: true, data: await readLocal(), source: 'local' };
+      }
       return { success: false, error: e.message || 'Failed to load logframe items.' };
     }
   }
 
   async saveLogframeItem(item: Omit<LogframeItem, 'id'> & { id?: string }): Promise<ApiResponse<LogframeItem>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    const now = new Date().toISOString();
+    const id = item.id || generateClientUuid();
+    const payload: Record<string, any> = {
+      id,
+      project_id: item.projectId,
+      parent_id: item.parentId || null,
+      level_type: item.levelType,
+      title: item.title,
+      description: item.description || '',
+      assumptions: item.assumptions || '',
+      sort_order: Number(item.sortOrder) || 0,
+      updated_at: now
+    };
+    const toEntity = (d: any): LogframeItem => ({
+      id: d.id,
+      projectId: d.project_id,
+      parentId: d.parent_id || null,
+      levelType: d.level_type,
+      title: d.title,
+      description: d.description || '',
+      assumptions: d.assumptions || '',
+      sortOrder: Number(d.sort_order) || 0,
+      createdAt: d.created_at || now,
+      updatedAt: d.updated_at || now
+    });
+
+    if (!supabase || isDeviceOffline()) {
+      await localFirstStore.putRecord({
+        entityType: 'logframe_items',
+        id,
+        projectId: item.projectId,
+        data: { ...payload, created_at: item.createdAt || now },
+        queueOutbox: true
+      });
+      return { success: true, data: toEntity({ ...payload, created_at: item.createdAt || now }), source: 'local' };
+    }
     try {
-      const payload: Record<string, any> = {
-        project_id: item.projectId,
-        parent_id: item.parentId || null,
-        level_type: item.levelType,
-        title: item.title,
-        description: item.description || '',
-        assumptions: item.assumptions || '',
-        sort_order: Number(item.sortOrder) || 0,
-        updated_at: new Date().toISOString()
-      };
-      if (item.id) payload.id = item.id;
       const { data, error } = await supabase
         .from('logframe_items')
         .upsert(payload)
         .select('*')
         .maybeSingle();
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.putRecord({
+            entityType: 'logframe_items',
+            id,
+            projectId: item.projectId,
+            data: { ...payload, created_at: item.createdAt || now },
+            queueOutbox: true
+          });
+          return { success: true, data: toEntity({ ...payload, created_at: item.createdAt || now }), source: 'local' };
+        }
         if (isMissingTableError(error)) {
           return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
         }
@@ -2635,41 +3361,77 @@ class MealApiClient {
       if (!data) {
         return { success: false, error: 'Logframe item could not be verified after saving.' };
       }
-      return {
-        success: true,
-        data: {
-          id: data.id,
-          projectId: data.project_id,
-          parentId: data.parent_id || null,
-          levelType: data.level_type,
-          title: data.title,
-          description: data.description || '',
-          assumptions: data.assumptions || '',
-          sortOrder: Number(data.sort_order) || 0,
-          createdAt: data.created_at,
-          updatedAt: data.updated_at
-        },
-        source: 'supabase'
-      };
+      await localFirstStore.putRecord({
+        entityType: 'logframe_items',
+        id: data.id,
+        projectId: data.project_id,
+        data,
+        queueOutbox: false,
+        synced: true
+      });
+      return { success: true, data: toEntity(data), source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await localFirstStore.putRecord({
+          entityType: 'logframe_items',
+          id,
+          projectId: item.projectId,
+          data: { ...payload, created_at: item.createdAt || now },
+          queueOutbox: true
+        });
+        return { success: true, data: toEntity({ ...payload, created_at: item.createdAt || now }), source: 'local' };
+      }
       return { success: false, error: e.message || 'Failed to save logframe item.' };
     }
   }
 
   async deleteLogframeItem(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    if (!supabase || isDeviceOffline()) {
+      await localFirstStore.deleteRecord({ entityType: 'logframe_items', id, queueOutbox: true });
+      return { success: true, data: { deleted: true }, source: 'local' };
+    }
     try {
       const { error } = await supabase.from('logframe_items').delete().eq('id', id);
-      if (error) return { success: false, error: error.message };
+      if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.deleteRecord({ entityType: 'logframe_items', id, queueOutbox: true });
+          return { success: true, data: { deleted: true }, source: 'local' };
+        }
+        return { success: false, error: error.message };
+      }
+      await localFirstStore.deleteRecord({ entityType: 'logframe_items', id, queueOutbox: false }).catch(() => {});
       return { success: true, data: { deleted: true }, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await localFirstStore.deleteRecord({ entityType: 'logframe_items', id, queueOutbox: true });
+        return { success: true, data: { deleted: true }, source: 'local' };
+      }
       return { success: false, error: e.message || 'Failed to delete logframe item.' };
     }
   }
 
   // ==================== V3 REPORTING PERIODS & ENTRIES (Q1 vs Q2) ====================
   async getReportingPeriods(projectId: string): Promise<ApiResponse<ReportingPeriod[]>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    const readLocal = async (): Promise<ReportingPeriod[]> => {
+      const localRows = await localFirstStore.getAll('reporting_periods', { projectId });
+      return localRows
+        .map(r => r.data)
+        .map((d: any) => ({
+          id: d.id,
+          projectId: d.project_id || d.projectId || projectId,
+          name: d.name || '',
+          startDate: d.start_date ?? d.startDate ?? null,
+          endDate: d.end_date ?? d.endDate ?? null,
+          sortOrder: Number(d.sort_order ?? d.sortOrder) || 0,
+          createdAt: d.created_at || d.createdAt,
+          updatedAt: d.updated_at || d.updatedAt
+        }))
+        .sort((a, b) => a.sortOrder - b.sortOrder || String(a.startDate || '').localeCompare(String(b.startDate || '')));
+    };
+
+    if (!supabase || isDeviceOffline()) {
+      return { success: true, data: await readLocal(), source: 'local' };
+    }
     try {
       const { data, error } = await supabase
         .from('reporting_periods')
@@ -2678,10 +3440,16 @@ class MealApiClient {
         .order('sort_order', { ascending: true })
         .order('start_date', { ascending: true });
       if (error) {
+        if (isNetworkTransportError(error)) {
+          return { success: true, data: await readLocal(), source: 'local' };
+        }
         if (isMissingTableError(error)) {
           return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
         }
         return { success: false, error: error.message };
+      }
+      if (data && data.length > 0) {
+        void localFirstStore.bulkCacheRemote({ entityType: 'reporting_periods', rows: data, projectId });
       }
       const mapped: ReportingPeriod[] = (data || []).map((d: any) => ({
         id: d.id,
@@ -2695,77 +3463,157 @@ class MealApiClient {
       }));
       return { success: true, data: mapped, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        return { success: true, data: await readLocal(), source: 'local' };
+      }
       return { success: false, error: e.message || 'Failed to load reporting periods.' };
     }
   }
 
   async saveReportingPeriod(period: Omit<ReportingPeriod, 'id'> & { id?: string }): Promise<ApiResponse<ReportingPeriod>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    const now = new Date().toISOString();
+    const id = period.id || generateClientUuid();
+    const payload: Record<string, any> = {
+      id,
+      project_id: period.projectId,
+      name: period.name.trim(),
+      start_date: period.startDate || null,
+      end_date: period.endDate || null,
+      sort_order: Number(period.sortOrder) || 0,
+      updated_at: now
+    };
+    const toEntity = (d: any): ReportingPeriod => ({
+      id: d.id,
+      projectId: d.project_id,
+      name: d.name,
+      startDate: d.start_date || null,
+      endDate: d.end_date || null,
+      sortOrder: Number(d.sort_order) || 0,
+      createdAt: d.created_at || now,
+      updatedAt: d.updated_at || now
+    });
+
+    if (!supabase || isDeviceOffline()) {
+      await localFirstStore.putRecord({
+        entityType: 'reporting_periods',
+        id,
+        projectId: period.projectId,
+        data: { ...payload, created_at: period.createdAt || now },
+        queueOutbox: true
+      });
+      return { success: true, data: toEntity({ ...payload, created_at: period.createdAt || now }), source: 'local' };
+    }
     try {
-      const payload: Record<string, any> = {
-        project_id: period.projectId,
-        name: period.name.trim(),
-        start_date: period.startDate || null,
-        end_date: period.endDate || null,
-        sort_order: Number(period.sortOrder) || 0,
-        updated_at: new Date().toISOString()
-      };
-      if (period.id) payload.id = period.id;
       const { data, error } = await supabase
         .from('reporting_periods')
         .upsert(payload)
         .select('*')
         .maybeSingle();
       if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.putRecord({
+            entityType: 'reporting_periods',
+            id,
+            projectId: period.projectId,
+            data: { ...payload, created_at: period.createdAt || now },
+            queueOutbox: true
+          });
+          return { success: true, data: toEntity({ ...payload, created_at: period.createdAt || now }), source: 'local' };
+        }
         if (isMissingTableError(error)) {
           return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
         }
         return { success: false, error: error.message };
       }
       if (!data) return { success: false, error: 'Reporting period could not be verified after saving.' };
-      return {
-        success: true,
-        data: {
-          id: data.id,
-          projectId: data.project_id,
-          name: data.name,
-          startDate: data.start_date || null,
-          endDate: data.end_date || null,
-          sortOrder: Number(data.sort_order) || 0,
-          createdAt: data.created_at,
-          updatedAt: data.updated_at
-        },
-        source: 'supabase'
-      };
+      await localFirstStore.putRecord({
+        entityType: 'reporting_periods',
+        id: data.id,
+        projectId: data.project_id,
+        data,
+        queueOutbox: false,
+        synced: true
+      });
+      return { success: true, data: toEntity(data), source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await localFirstStore.putRecord({
+          entityType: 'reporting_periods',
+          id,
+          projectId: period.projectId,
+          data: { ...payload, created_at: period.createdAt || now },
+          queueOutbox: true
+        });
+        return { success: true, data: toEntity({ ...payload, created_at: period.createdAt || now }), source: 'local' };
+      }
       return { success: false, error: e.message || 'Failed to save reporting period.' };
     }
   }
 
   async deleteReportingPeriod(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    if (!supabase || isDeviceOffline()) {
+      await localFirstStore.deleteRecord({ entityType: 'reporting_periods', id, queueOutbox: true });
+      return { success: true, data: { deleted: true }, source: 'local' };
+    }
     try {
       const { error } = await supabase.from('reporting_periods').delete().eq('id', id);
-      if (error) return { success: false, error: error.message };
+      if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.deleteRecord({ entityType: 'reporting_periods', id, queueOutbox: true });
+          return { success: true, data: { deleted: true }, source: 'local' };
+        }
+        return { success: false, error: error.message };
+      }
+      await localFirstStore.deleteRecord({ entityType: 'reporting_periods', id, queueOutbox: false }).catch(() => {});
       return { success: true, data: { deleted: true }, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await localFirstStore.deleteRecord({ entityType: 'reporting_periods', id, queueOutbox: true });
+        return { success: true, data: { deleted: true }, source: 'local' };
+      }
       return { success: false, error: e.message || 'Failed to delete reporting period.' };
     }
   }
 
   async getIndicatorEntries(indicatorIds: string[]): Promise<ApiResponse<IndicatorEntry[]>> {
     if (indicatorIds.length === 0) return { success: true, data: [], source: 'supabase' };
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    const idSet = new Set(indicatorIds);
+    const readLocal = async (): Promise<IndicatorEntry[]> => {
+      const localRows = await localFirstStore.getAll('indicator_entries');
+      return localRows
+        .map(r => r.data)
+        .filter((d: any) => idSet.has(String(d.indicator_id || d.indicatorId || '')))
+        .map((d: any) => ({
+          id: d.id,
+          indicatorId: d.indicator_id || d.indicatorId,
+          reportingPeriodId: d.reporting_period_id || d.reportingPeriodId,
+          actualValue: d.actual_value !== null && d.actual_value !== undefined ? Number(d.actual_value) : null,
+          status: d.status || 'on_track',
+          qualitativeNote: d.qualitative_note || d.qualitativeNote || '',
+          createdAt: d.created_at || d.createdAt,
+          updatedAt: d.updated_at || d.updatedAt
+        }));
+    };
+
+    if (!supabase || isDeviceOffline()) {
+      return { success: true, data: await readLocal(), source: 'local' };
+    }
     try {
       const { data, error } = await supabase
         .from('indicator_entries')
         .select('*')
         .in('indicator_id', indicatorIds);
       if (error) {
+        if (isNetworkTransportError(error)) {
+          return { success: true, data: await readLocal(), source: 'local' };
+        }
         if (isMissingTableError(error)) {
           return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
         }
         return { success: false, error: error.message };
+      }
+      if (data && data.length > 0) {
+        void localFirstStore.bulkCacheRemote({ entityType: 'indicator_entries', rows: data });
       }
       const mapped: IndicatorEntry[] = (data || []).map((d: any) => ({
         id: d.id,
@@ -2779,58 +3627,114 @@ class MealApiClient {
       }));
       return { success: true, data: mapped, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        return { success: true, data: await readLocal(), source: 'local' };
+      }
       return { success: false, error: e.message || 'Failed to load indicator entries.' };
     }
   }
 
   async upsertIndicatorEntry(entry: Omit<IndicatorEntry, 'id'> & { id?: string }): Promise<ApiResponse<IndicatorEntry>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    const now = new Date().toISOString();
+    const resolveLocalId = async (): Promise<string> => {
+      if (entry.id) return entry.id;
+      const existing = await localFirstStore.getAll('indicator_entries');
+      const match = existing.find(
+        r =>
+          (r.data.indicator_id || r.data.indicatorId) === entry.indicatorId &&
+          (r.data.reporting_period_id || r.data.reportingPeriodId) === entry.reportingPeriodId
+      );
+      return match?.id || generateClientUuid();
+    };
+    const payload: Record<string, any> = {
+      indicator_id: entry.indicatorId,
+      reporting_period_id: entry.reportingPeriodId,
+      actual_value: entry.actualValue !== null && entry.actualValue !== undefined && Number.isFinite(Number(entry.actualValue))
+        ? Number(entry.actualValue)
+        : null,
+      status: entry.status || 'on_track',
+      qualitative_note: entry.qualitativeNote || '',
+      updated_at: now
+    };
+    if (entry.id) payload.id = entry.id;
+
+    const toEntity = (d: any): IndicatorEntry => ({
+      id: d.id,
+      indicatorId: d.indicator_id,
+      reportingPeriodId: d.reporting_period_id,
+      actualValue: d.actual_value !== null && d.actual_value !== undefined ? Number(d.actual_value) : null,
+      status: d.status || 'on_track',
+      qualitativeNote: d.qualitative_note || '',
+      createdAt: d.created_at || now,
+      updatedAt: d.updated_at || now
+    });
+
+    const saveLocalQueued = async (): Promise<ApiResponse<IndicatorEntry>> => {
+      const id = await resolveLocalId();
+      const record = { ...payload, id, created_at: entry.createdAt || now };
+      await localFirstStore.putRecord({
+        entityType: 'indicator_entries',
+        id,
+        onConflict: 'indicator_id,reporting_period_id',
+        data: record,
+        queueOutbox: true
+      });
+      return { success: true, data: toEntity(record), source: 'local' };
+    };
+
+    if (!supabase || isDeviceOffline()) {
+      return saveLocalQueued();
+    }
     try {
-      const payload: Record<string, any> = {
-        indicator_id: entry.indicatorId,
-        reporting_period_id: entry.reportingPeriodId,
-        actual_value: entry.actualValue !== null && entry.actualValue !== undefined && Number.isFinite(Number(entry.actualValue))
-          ? Number(entry.actualValue)
-          : null,
-        status: entry.status || 'on_track',
-        qualitative_note: entry.qualitativeNote || '',
-        updated_at: new Date().toISOString()
-      };
-      if (entry.id) payload.id = entry.id;
       const { data, error } = await supabase
         .from('indicator_entries')
         .upsert(payload, { onConflict: 'indicator_id,reporting_period_id' })
         .select('*')
         .maybeSingle();
       if (error) {
+        if (isNetworkTransportError(error)) return saveLocalQueued();
         if (isMissingTableError(error)) {
           return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
         }
         return { success: false, error: error.message };
       }
       if (!data) return { success: false, error: 'Entry could not be verified after saving.' };
-      return {
-        success: true,
-        data: {
-          id: data.id,
-          indicatorId: data.indicator_id,
-          reportingPeriodId: data.reporting_period_id,
-          actualValue: data.actual_value !== null && data.actual_value !== undefined ? Number(data.actual_value) : null,
-          status: data.status || 'on_track',
-          qualitativeNote: data.qualitative_note || '',
-          createdAt: data.created_at,
-          updatedAt: data.updated_at
-        },
-        source: 'supabase'
-      };
+      await localFirstStore.putRecord({
+        entityType: 'indicator_entries',
+        id: data.id,
+        onConflict: 'indicator_id,reporting_period_id',
+        data,
+        queueOutbox: false,
+        synced: true
+      });
+      return { success: true, data: toEntity(data), source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) return saveLocalQueued();
       return { success: false, error: e.message || 'Failed to save indicator period entry.' };
     }
   }
 
   // ==================== V3 FLEXIBLE DATASETS & ROW ANALYTICS ====================
   async getDatasets(projectId: string): Promise<ApiResponse<Dataset[]>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    const readLocal = async (): Promise<Dataset[]> => {
+      const localRows = await localFirstStore.getAll('datasets', { projectId });
+      return localRows
+        .map(r => r.data)
+        .map((d: any) => ({
+          id: d.id,
+          projectId: d.project_id || d.projectId || projectId,
+          name: d.name || '',
+          sourceType: d.source_type || d.sourceType || 'manual',
+          columnsSchema: Array.isArray(d.columns_schema) ? d.columns_schema : Array.isArray(d.columnsSchema) ? d.columnsSchema : [],
+          createdAt: d.created_at || d.createdAt,
+          updatedAt: d.updated_at || d.updatedAt
+        }))
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    };
+
+    if (!supabase || isDeviceOffline()) {
+      return { success: true, data: await readLocal(), source: 'local' };
+    }
     try {
       const { data, error } = await supabase
         .from('datasets')
@@ -2838,10 +3742,16 @@ class MealApiClient {
         .eq('project_id', projectId)
         .order('created_at', { ascending: false });
       if (error) {
+        if (isNetworkTransportError(error)) {
+          return { success: true, data: await readLocal(), source: 'local' };
+        }
         if (isMissingTableError(error)) {
           return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
         }
         return { success: false, error: error.message };
+      }
+      if (data && data.length > 0) {
+        void localFirstStore.bulkCacheRemote({ entityType: 'datasets', rows: data, projectId });
       }
       const mapped: Dataset[] = (data || []).map((d: any) => ({
         id: d.id,
@@ -2854,64 +3764,140 @@ class MealApiClient {
       }));
       return { success: true, data: mapped, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        return { success: true, data: await readLocal(), source: 'local' };
+      }
       return { success: false, error: e.message || 'Failed to load datasets.' };
     }
   }
 
   async saveDataset(dataset: Omit<Dataset, 'id'> & { id?: string }): Promise<ApiResponse<Dataset>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    const now = new Date().toISOString();
+    const id = dataset.id || generateClientUuid();
+    const payload: Record<string, any> = {
+      id,
+      project_id: dataset.projectId,
+      name: dataset.name.trim(),
+      source_type: dataset.sourceType || 'manual',
+      columns_schema: dataset.columnsSchema || [],
+      updated_at: now
+    };
+    const toEntity = (d: any): Dataset => ({
+      id: d.id,
+      projectId: d.project_id,
+      name: d.name,
+      sourceType: d.source_type || 'manual',
+      columnsSchema: Array.isArray(d.columns_schema) ? d.columns_schema : [],
+      createdAt: d.created_at || now,
+      updatedAt: d.updated_at || now
+    });
+
+    if (!supabase || isDeviceOffline()) {
+      const record = { ...payload, created_at: dataset.createdAt || now };
+      await localFirstStore.putRecord({
+        entityType: 'datasets',
+        id,
+        projectId: dataset.projectId,
+        data: record,
+        queueOutbox: true
+      });
+      return { success: true, data: toEntity(record), source: 'local' };
+    }
     try {
-      const payload: Record<string, any> = {
-        project_id: dataset.projectId,
-        name: dataset.name.trim(),
-        source_type: dataset.sourceType || 'manual',
-        columns_schema: dataset.columnsSchema || [],
-        updated_at: new Date().toISOString()
-      };
-      if (dataset.id) payload.id = dataset.id;
       const { data, error } = await supabase
         .from('datasets')
         .upsert(payload)
         .select('*')
         .maybeSingle();
       if (error) {
+        if (isNetworkTransportError(error)) {
+          const record = { ...payload, created_at: dataset.createdAt || now };
+          await localFirstStore.putRecord({
+            entityType: 'datasets',
+            id,
+            projectId: dataset.projectId,
+            data: record,
+            queueOutbox: true
+          });
+          return { success: true, data: toEntity(record), source: 'local' };
+        }
         if (isMissingTableError(error)) {
           return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
         }
         return { success: false, error: error.message };
       }
       if (!data) return { success: false, error: 'Dataset could not be verified after saving.' };
-      return {
-        success: true,
-        data: {
-          id: data.id,
-          projectId: data.project_id,
-          name: data.name,
-          sourceType: data.source_type || 'manual',
-          columnsSchema: Array.isArray(data.columns_schema) ? data.columns_schema : [],
-          createdAt: data.created_at,
-          updatedAt: data.updated_at
-        },
-        source: 'supabase'
-      };
+      await localFirstStore.putRecord({
+        entityType: 'datasets',
+        id: data.id,
+        projectId: data.project_id,
+        data,
+        queueOutbox: false,
+        synced: true
+      });
+      return { success: true, data: toEntity(data), source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        const record = { ...payload, created_at: dataset.createdAt || now };
+        await localFirstStore.putRecord({
+          entityType: 'datasets',
+          id,
+          projectId: dataset.projectId,
+          data: record,
+          queueOutbox: true
+        });
+        return { success: true, data: toEntity(record), source: 'local' };
+      }
       return { success: false, error: e.message || 'Failed to save dataset.' };
     }
   }
 
   async deleteDataset(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    if (!supabase || isDeviceOffline()) {
+      await localFirstStore.deleteRecord({ entityType: 'datasets', id, queueOutbox: true });
+      return { success: true, data: { deleted: true }, source: 'local' };
+    }
     try {
       const { error } = await supabase.from('datasets').delete().eq('id', id);
-      if (error) return { success: false, error: error.message };
+      if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.deleteRecord({ entityType: 'datasets', id, queueOutbox: true });
+          return { success: true, data: { deleted: true }, source: 'local' };
+        }
+        return { success: false, error: error.message };
+      }
+      await localFirstStore.deleteRecord({ entityType: 'datasets', id, queueOutbox: false }).catch(() => {});
       return { success: true, data: { deleted: true }, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await localFirstStore.deleteRecord({ entityType: 'datasets', id, queueOutbox: true });
+        return { success: true, data: { deleted: true }, source: 'local' };
+      }
       return { success: false, error: e.message || 'Failed to delete dataset.' };
     }
   }
 
   async getDatasetRows(datasetId: string, limit = 5000): Promise<ApiResponse<DatasetRow[]>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    const readLocal = async (): Promise<DatasetRow[]> => {
+      const localRows = await localFirstStore.getAll('dataset_rows');
+      return localRows
+        .map(r => r.data)
+        .filter((d: any) => (d.dataset_id || d.datasetId) === datasetId)
+        .map((d: any) => ({
+          id: d.id,
+          datasetId: d.dataset_id || d.datasetId,
+          reportingPeriodId: d.reporting_period_id ?? d.reportingPeriodId ?? null,
+          rowData: d.row_data && typeof d.row_data === 'object' ? d.row_data : d.rowData && typeof d.rowData === 'object' ? d.rowData : {},
+          createdAt: d.created_at || d.createdAt,
+          updatedAt: d.updated_at || d.updatedAt
+        }))
+        .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')))
+        .slice(0, limit);
+    };
+
+    if (!supabase || isDeviceOffline()) {
+      return { success: true, data: await readLocal(), source: 'local' };
+    }
     try {
       const { data, error } = await supabase
         .from('dataset_rows')
@@ -2920,10 +3906,16 @@ class MealApiClient {
         .order('created_at', { ascending: true })
         .limit(limit);
       if (error) {
+        if (isNetworkTransportError(error)) {
+          return { success: true, data: await readLocal(), source: 'local' };
+        }
         if (isMissingTableError(error)) {
           return { success: false, error: 'V3 migration required: run supabase_migrations_v3_flexible_meal.sql in Supabase.' };
         }
         return { success: false, error: error.message };
+      }
+      if (data && data.length > 0) {
+        void localFirstStore.bulkCacheRemote({ entityType: 'dataset_rows', rows: data });
       }
       const mapped: DatasetRow[] = (data || []).map((d: any) => ({
         id: d.id,
@@ -2935,47 +3927,116 @@ class MealApiClient {
       }));
       return { success: true, data: mapped, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        return { success: true, data: await readLocal(), source: 'local' };
+      }
       return { success: false, error: e.message || 'Failed to load dataset rows.' };
     }
   }
 
   async saveDatasetRow(row: Omit<DatasetRow, 'id'> & { id?: string }): Promise<ApiResponse<DatasetRow>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    const now = new Date().toISOString();
+    const id = row.id || generateClientUuid();
+    const payload: Record<string, any> = {
+      id,
+      dataset_id: row.datasetId,
+      reporting_period_id: row.reportingPeriodId || null,
+      row_data: row.rowData || {},
+      updated_at: now
+    };
+    const toEntity = (d: any): DatasetRow => ({
+      id: d.id,
+      datasetId: d.dataset_id,
+      reportingPeriodId: d.reporting_period_id || null,
+      rowData: d.row_data || {},
+      createdAt: d.created_at || now,
+      updatedAt: d.updated_at || now
+    });
+
+    if (!supabase || isDeviceOffline()) {
+      const record = { ...payload, created_at: row.createdAt || now };
+      await localFirstStore.putRecord({
+        entityType: 'dataset_rows',
+        id,
+        data: record,
+        queueOutbox: true
+      });
+      return { success: true, data: toEntity(record), source: 'local' };
+    }
     try {
-      const payload: Record<string, any> = {
-        dataset_id: row.datasetId,
-        reporting_period_id: row.reportingPeriodId || null,
-        row_data: row.rowData || {},
-        updated_at: new Date().toISOString()
-      };
-      if (row.id) payload.id = row.id;
       const { data, error } = await supabase
         .from('dataset_rows')
         .upsert(payload)
         .select('*')
         .maybeSingle();
-      if (error) return { success: false, error: error.message };
+      if (error) {
+        if (isNetworkTransportError(error)) {
+          const record = { ...payload, created_at: row.createdAt || now };
+          await localFirstStore.putRecord({
+            entityType: 'dataset_rows',
+            id,
+            data: record,
+            queueOutbox: true
+          });
+          return { success: true, data: toEntity(record), source: 'local' };
+        }
+        return { success: false, error: error.message };
+      }
       if (!data) return { success: false, error: 'Dataset row could not be verified after saving.' };
-      return {
-        success: true,
-        data: {
-          id: data.id,
-          datasetId: data.dataset_id,
-          reportingPeriodId: data.reporting_period_id || null,
-          rowData: data.row_data || {},
-          createdAt: data.created_at,
-          updatedAt: data.updated_at
-        },
-        source: 'supabase'
-      };
+      await localFirstStore.putRecord({
+        entityType: 'dataset_rows',
+        id: data.id,
+        data,
+        queueOutbox: false,
+        synced: true
+      });
+      return { success: true, data: toEntity(data), source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        const record = { ...payload, created_at: row.createdAt || now };
+        await localFirstStore.putRecord({
+          entityType: 'dataset_rows',
+          id,
+          data: record,
+          queueOutbox: true
+        });
+        return { success: true, data: toEntity(record), source: 'local' };
+      }
       return { success: false, error: e.message || 'Failed to save dataset row.' };
     }
   }
 
   async bulkInsertDatasetRows(rows: Array<Omit<DatasetRow, 'id'>>): Promise<ApiResponse<DatasetRow[]>> {
     if (rows.length === 0) return { success: true, data: [], source: 'supabase' };
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    const saveLocalRows = async (): Promise<ApiResponse<DatasetRow[]>> => {
+      const now = new Date().toISOString();
+      const inserted: DatasetRow[] = [];
+      for (const r of rows) {
+        const id = generateClientUuid();
+        const rec = {
+          id,
+          dataset_id: r.datasetId,
+          reporting_period_id: r.reportingPeriodId || null,
+          row_data: r.rowData || {},
+          created_at: now,
+          updated_at: now
+        };
+        await localFirstStore.putRecord({ entityType: 'dataset_rows', id, data: rec, queueOutbox: true });
+        inserted.push({
+          id,
+          datasetId: r.datasetId,
+          reportingPeriodId: r.reportingPeriodId || null,
+          rowData: r.rowData || {},
+          createdAt: now,
+          updatedAt: now
+        });
+      }
+      return { success: true, data: inserted, source: 'local' };
+    };
+
+    if (!supabase || isDeviceOffline()) {
+      return saveLocalRows();
+    }
     try {
       const inserted: DatasetRow[] = [];
       const chunkSize = 250;
@@ -2986,8 +4047,12 @@ class MealApiClient {
           row_data: r.rowData || {}
         }));
         const { data, error } = await supabase.from('dataset_rows').insert(chunk).select('*');
-        if (error) return { success: false, error: error.message };
+        if (error) {
+          if (isNetworkTransportError(error)) return saveLocalRows();
+          return { success: false, error: error.message };
+        }
         if (data) {
+          void localFirstStore.bulkCacheRemote({ entityType: 'dataset_rows', rows: data });
           inserted.push(
             ...data.map((d: any) => ({
               id: d.id,
@@ -3002,17 +4067,32 @@ class MealApiClient {
       }
       return { success: true, data: inserted, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) return saveLocalRows();
       return { success: false, error: e.message || 'Failed to insert dataset rows.' };
     }
   }
 
   async deleteDatasetRow(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
-    if (!supabase) return { success: false, error: 'Supabase client is not configured.' };
+    if (!supabase || isDeviceOffline()) {
+      await localFirstStore.deleteRecord({ entityType: 'dataset_rows', id, queueOutbox: true });
+      return { success: true, data: { deleted: true }, source: 'local' };
+    }
     try {
       const { error } = await supabase.from('dataset_rows').delete().eq('id', id);
-      if (error) return { success: false, error: error.message };
+      if (error) {
+        if (isNetworkTransportError(error)) {
+          await localFirstStore.deleteRecord({ entityType: 'dataset_rows', id, queueOutbox: true });
+          return { success: true, data: { deleted: true }, source: 'local' };
+        }
+        return { success: false, error: error.message };
+      }
+      await localFirstStore.deleteRecord({ entityType: 'dataset_rows', id, queueOutbox: false }).catch(() => {});
       return { success: true, data: { deleted: true }, source: 'supabase' };
     } catch (e: any) {
+      if (isNetworkTransportError(e)) {
+        await localFirstStore.deleteRecord({ entityType: 'dataset_rows', id, queueOutbox: true });
+        return { success: true, data: { deleted: true }, source: 'local' };
+      }
       return { success: false, error: e.message || 'Failed to delete dataset row.' };
     }
   }

@@ -29,9 +29,11 @@ import {
 import { mealApiClient } from '../../services/apiClient';
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges';
 import Button from '../ui/Button';
-import { LightBulbIcon, PlusIcon, DeleteIcon } from '../../constants';
+import { LightBulbIcon, PlusIcon, DeleteIcon, SparklesIcon } from '../../constants';
 import DocumentVersionHistoryDrawer from '../ui/DocumentVersionHistoryDrawer';
 import { accessControl } from '../../services/authService';
+import { AiFrameworkApplyMode, AiFrameworkGeneratorModal } from './AiFrameworkGeneratorModal';
+import { GeneratedFrameworkDraft } from '../../services/aiClient';
 
 interface TheoryOfChangeVisualizerProps {
   activeProject: Project | null;
@@ -250,10 +252,125 @@ const TheoryOfChangeVisualizer: React.FC<TheoryOfChangeVisualizerProps> = ({
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isAiModalOpen, setIsAiModalOpen] = useState(false);
 
   const { setIsDirty } = useUnsavedChanges();
   const canEdit = accessControl.canMutateIndicator();
   const lastLoadedSignatureRef = useRef<string>('');
+
+  const handleApplyAiDraft = useCallback(async (draft: GeneratedFrameworkDraft, mode: AiFrameworkApplyMode = 'replace') => {
+    if (!activeProject) return;
+    const isMerge = mode === 'merge';
+    const mergeText = (existing?: string, incoming?: string) => {
+      const a = (existing || '').trim();
+      const b = (incoming || '').trim();
+      if (!isMerge) return b;
+      if (!a) return b;
+      if (!b) return a;
+      return `${a}\n${b}`;
+    };
+
+    const nextFramework: TheoryOfChangeFramework = {
+      ...(frameworkData || { projectId: activeProject.id, lastUpdated: '' }),
+      projectId: activeProject.id,
+      inputs: mergeText(frameworkData?.inputs, draft.toc.inputs),
+      activities: mergeText(frameworkData?.activities, draft.toc.activities),
+      outputs: mergeText(frameworkData?.outputs, draft.toc.outputs),
+      outcomes: mergeText(frameworkData?.outcomes, draft.toc.outcomes),
+      impact: mergeText(frameworkData?.impact, draft.toc.impact),
+      assumptions: mergeText(frameworkData?.assumptions, draft.toc.assumptions),
+      lastUpdated: new Date().toISOString()
+    };
+
+    const draftGraph = buildGraphFromLegacyFramework({
+      projectId: activeProject.id,
+      inputs: draft.toc.inputs || '',
+      activities: draft.toc.activities || '',
+      outputs: draft.toc.outputs || '',
+      outcomes: draft.toc.outcomes || '',
+      impact: draft.toc.impact || '',
+      assumptions: draft.toc.assumptions || '',
+      lastUpdated: nextFramework.lastUpdated
+    });
+
+    const maxExistingY = isMerge && nodes.length > 0
+      ? Math.max(...nodes.map(n => (n.position?.y || 0))) + 180
+      : 0;
+    const idSuffix = isMerge ? `_ai_${Date.now().toString(36)}` : '';
+    const addedNodes = draftGraph.nodes.map(n => ({
+      ...n,
+      id: `${n.id}${idSuffix}`,
+      position: { x: n.position.x, y: n.position.y + maxExistingY }
+    }));
+    const addedEdges = draftGraph.edges.map(e => ({
+      ...e,
+      id: `${e.id}${idSuffix}`,
+      source: `${e.source}${idSuffix}`,
+      target: `${e.target}${idSuffix}`
+    }));
+
+    const existingGraphNodes = isMerge
+      ? nodes.map(n => ({ id: n.id, position: n.position, data: n.data }))
+      : [];
+    const existingGraphEdges = isMerge
+      ? edges.map(e => ({
+          id: e.id,
+          source: e.source,
+          target: e.target,
+          sourceHandle: e.sourceHandle ?? null,
+          targetHandle: e.targetHandle ?? null,
+          label: typeof e.label === 'string' ? e.label : undefined,
+          data: e.data
+        }))
+      : [];
+
+    const combinedGraph: TocGraph = {
+      nodes: [...existingGraphNodes, ...addedNodes],
+      edges: [...existingGraphEdges, ...addedEdges]
+    };
+
+    setNodes(
+      combinedGraph.nodes.map((n) => ({
+        id: n.id,
+        type: 'tocNode',
+        position: n.position,
+        data: n.data
+      }))
+    );
+    setEdges(
+      combinedGraph.edges.map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        sourceHandle: e.sourceHandle ?? undefined,
+        targetHandle: e.targetHandle ?? undefined,
+        label: e.label,
+        data: e.data,
+        markerEnd: { type: MarkerType.ArrowClosed, color: '#475569' },
+        style: { stroke: '#64748b', strokeWidth: 1.75 }
+      }))
+    );
+    setSelectedNodeId(null);
+    setSelectedEdgeId(null);
+    setIsDirty(true);
+
+    await onSaveFramework(nextFramework);
+    lastLoadedSignatureRef.current = `${activeProject.id}:graph:${JSON.stringify(combinedGraph)}`;
+    const saveRes = await mealApiClient.saveProjectTocGraph(activeProject.id, combinedGraph);
+    if (saveRes.success) {
+      onTocGraphSaved?.(activeProject.id, combinedGraph);
+      setIsDirty(false);
+      setSaveNotice({
+        type: 'success',
+        text: isMerge ? 'AI nodes added to your canvas.' : 'AI draft replaced canvas and saved.'
+      });
+    } else {
+      setSaveNotice({
+        type: 'success',
+        text: 'AI draft placed on canvas. Review blocks and click Save Canvas to finish syncing.'
+      });
+    }
+  }, [activeProject, edges, frameworkData, nodes, onSaveFramework, onTocGraphSaved, setEdges, setIsDirty, setNodes]);
 
   useEffect(() => {
     if (!activeProject) {
@@ -601,6 +718,23 @@ const TheoryOfChangeVisualizer: React.FC<TheoryOfChangeVisualizerProps> = ({
               {saveNotice.text}
             </span>
           )}
+          {canEdit && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<SparklesIcon className="w-3.5 h-3.5 text-indigo-600" />}
+              onClick={() => setIsAiModalOpen(true)}
+              disabled={typeof navigator !== 'undefined' && !navigator.onLine}
+              title={
+                typeof navigator !== 'undefined' && !navigator.onLine
+                  ? 'Connect to internet to use AI Generator — manual editing works offline'
+                  : 'Optional: generate a Theory of Change from your project description'
+              }
+              className="whitespace-nowrap shrink-0"
+            >
+              Generate from Project Description
+            </Button>
+          )}
           <Button variant="secondary" size="sm" onClick={handleAutoArrange} className="whitespace-nowrap shrink-0">
             Tidy Layout
           </Button>
@@ -838,6 +972,14 @@ const TheoryOfChangeVisualizer: React.FC<TheoryOfChangeVisualizerProps> = ({
           await onSaveFramework({ ...snap, projectId: activeProject.id } as TheoryOfChangeFramework);
           return true;
         }}
+      />
+
+      <AiFrameworkGeneratorModal
+        isOpen={isAiModalOpen}
+        onClose={() => setIsAiModalOpen(false)}
+        project={activeProject}
+        focusMode="toc"
+        onApplyDraft={handleApplyAiDraft}
       />
     </div>
   );

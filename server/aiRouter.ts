@@ -403,5 +403,156 @@ export function createAiRouter(deps: AiRouterDeps = {}): express.Router {
     }
   });
 
+  // POST /api/ai/generate-framework — Optional AI Theory of Change & LogFrame generator (Interactions API)
+  router.post('/generate-framework', async (req, res) => {
+    try {
+      const auth = await authenticate(req);
+      const body = req.body || {};
+      const project = body.project;
+
+      if (!project || typeof project !== 'object' || !String(project.name || '').trim()) {
+        return res.status(400).json({
+          success: false,
+          error: 'A valid project payload with project.name is required.'
+        });
+      }
+      assertOrgMatchIfPresent(auth, project.organisationId);
+
+      const problemStatement = String(body.problemStatement || '').trim();
+      if (problemStatement.length < 10) {
+        return res.status(400).json({
+          success: false,
+          error: 'Please enter a brief problem statement (at least 10 characters) so the draft fits your programme.'
+        });
+      }
+
+      const apiKey = getConfiguredGeminiKey();
+      if (!apiKey) {
+        return res.status(503).json({
+          success: false,
+          error: 'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets and restart the server.'
+        });
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: { 'User-Agent': 'aistudio-build' }
+        }
+      });
+
+      const systemInstruction = [
+        'You are a senior MEAL framework architect in Mealos Analytica.',
+        'Draft a rigorous, realistic, domain-agnostic Theory of Change and 4x4 Logical Framework tailored exclusively to the user-supplied project details and problem statement.',
+        'Return concise, newline-separated bullet lines (no markdown bullet characters) inside each string field.',
+        'Do NOT invent real-world historical statistics or pretend measurements already happened; write indicators as measurable target formulations (e.g., "% of ... reaching target by project end").'
+      ].join(' ');
+
+      const prompt = [
+        `Project Name: ${project.name}`,
+        project.description ? `Description: ${project.description}` : '',
+        body.sector || project.sector ? `Sector: ${body.sector || project.sector}` : '',
+        body.geography || project.location ? `Geography / Location: ${body.geography || project.location}` : '',
+        body.targetGroup ? `Target Group / Beneficiaries: ${body.targetGroup}` : '',
+        `Problem Statement & Desired Change: ${problemStatement}`,
+        body.timeframe ? `Timeframe: ${body.timeframe}` : '',
+        '',
+        'Generate both the Theory of Change (toc) and the Logical Framework (logframe) aligned to each other.'
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const schema = {
+        type: 'object',
+        properties: {
+          toc: {
+            type: 'object',
+            properties: {
+              inputs: { type: 'string' },
+              activities: { type: 'string' },
+              outputs: { type: 'string' },
+              outcomes: { type: 'string' },
+              impact: { type: 'string' },
+              assumptions: { type: 'string' }
+            },
+            required: ['inputs', 'activities', 'outputs', 'outcomes', 'impact', 'assumptions']
+          },
+          logframe: {
+            type: 'object',
+            properties: {
+              goal: { type: 'string' },
+              goalIndicators: { type: 'string' },
+              goalMov: { type: 'string' },
+              goalAssumptions: { type: 'string' },
+              outcomes: { type: 'string' },
+              outcomeIndicators: { type: 'string' },
+              outcomeMov: { type: 'string' },
+              outcomeAssumptions: { type: 'string' },
+              outputs: { type: 'string' },
+              outputIndicators: { type: 'string' },
+              outputMov: { type: 'string' },
+              outputAssumptions: { type: 'string' },
+              activities: { type: 'string' },
+              activityIndicators: { type: 'string' },
+              activityMov: { type: 'string' },
+              activityAssumptions: { type: 'string' }
+            },
+            required: [
+              'goal',
+              'goalIndicators',
+              'goalMov',
+              'goalAssumptions',
+              'outcomes',
+              'outcomeIndicators',
+              'outcomeMov',
+              'outcomeAssumptions',
+              'outputs',
+              'outputIndicators',
+              'outputMov',
+              'outputAssumptions',
+              'activities',
+              'activityIndicators',
+              'activityMov',
+              'activityAssumptions'
+            ]
+          }
+        },
+        required: ['toc', 'logframe']
+      };
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        system_instruction: systemInstruction,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema
+        }
+      });
+
+      const rawText = (interaction.output_text || '').trim();
+      if (!rawText) {
+        return res.status(502).json({
+          success: false,
+          error: 'Gemini returned an empty framework draft. Please try again.'
+        });
+      }
+
+      const parsed = JSON.parse(rawText);
+      return res.json({
+        success: true,
+        data: {
+          ...parsed,
+          model: 'gemini-helium',
+          generatedAt: new Date().toISOString()
+        }
+      });
+    } catch (err: any) {
+      return handleAiError(res, err);
+    }
+  });
+
   return router;
 }

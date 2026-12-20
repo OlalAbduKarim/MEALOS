@@ -3,11 +3,11 @@ import React from 'react';
 import { Project, StatusThresholds, TheoryOfChangeFramework, LogFrameFramework, ResultsChainFramework, PirsTemplate, PirsField } from './types';
 
 export const INITIAL_PROJECT_SEED: Project = {
-  id: 'proj_001',
-  name: 'Community Health Improvement Program',
-  description: 'A 3-year initiative to improve maternal and child health outcomes in the Siyancoba district through awareness campaigns, clinic upgrades, and health worker training.',
-  startDate: '2023-01-15',
-  endDate: '2025-12-31',
+  id: '',
+  name: '',
+  description: '',
+  startDate: '',
+  endDate: '',
 };
 
 export const LOCAL_STORAGE_KEYS = {
@@ -23,45 +23,42 @@ export const DEFAULT_STATUS_THRESHOLDS: StatusThresholds = {
   atRiskLessThan: 90,
 };
 
-// --- MOCK FRAMEWORK TEMPLATES ---
+// --- BLANK FRAMEWORK STRUCTURES (Zero mock or fake data) ---
 export const MOCK_TOC_TEMPLATE: Omit<TheoryOfChangeFramework, 'id' | 'projectId' | 'lastUpdated'> = {
-  inputs: "Funding from Global Fund\nTechnical expertise from Health NGO\nCommunity health volunteers (CHVs)\nGovernment health facilities & staff",
-  activities: "Train CHVs on maternal health\nConduct awareness campaigns on nutrition\nUpgrade clinic equipment for maternal care\nProvide regular supervision to CHVs",
-  outputs: "Increased number of trained CHVs\nIncreased community awareness of nutrition\nImproved availability of maternal health services\nCHVs actively providing counseling",
-  outcomes: "Improved health-seeking behavior for maternal care\nIncreased adoption of recommended nutritional practices\nEnhanced skills of health workers in maternal care",
-  impact: "Reduced maternal mortality rates\nReduced child malnutrition rates in Siyancoba district",
-  assumptions: "Community remains receptive to health interventions\nGovernment policies remain supportive\nNo major natural disasters disrupting services"
+  inputs: '',
+  activities: '',
+  outputs: '',
+  outcomes: '',
+  impact: '',
+  assumptions: ''
 };
 
 export const MOCK_LOGFRAME_TEMPLATE: Omit<LogFrameFramework, 'id' | 'projectId' | 'lastUpdated'> = {
-  goal: "To contribute to the reduction of preventable maternal and child deaths in Siyancoba District.",
-  goalIndicators: "Maternal Mortality Ratio (MMR) reduced by 20% by project end\nUnder-5 Child Mortality Rate (U5MR) reduced by 15% by project end",
-  goalMov: "District Health Information System (DHIS2) records\nNational Demographic Health Survey (DHS) data",
-  goalAssumptions: "Broader socio-economic conditions remain stable or improve\nNational health policies continue to support MCH.",
-  
-  outcomes: "Improved access to and utilization of quality maternal and child health (MCH) services by target communities.",
-  outcomeIndicators: "Proportion of pregnant women attending at least 4 Antenatal Care (ANC) visits increased to 80%\nPercentage of births attended by skilled health personnel increased to 75%\nProportion of children fully immunized by age 1 increased to 90%",
-  outcomeMov: "Clinic attendance registers\nHealth facility delivery records\nImmunization cards and registers",
-  outcomeAssumptions: "Communities are willing to utilize available health services\nEssential drugs and supplies are consistently available.",
-
-  outputs: "Enhanced capacity of health facilities and community structures to deliver MCH services.",
-  outputIndicators: "Number of health workers trained in Emergency Obstetric and Newborn Care (EmONC): 150\nNumber of Community Health Volunteers (CHVs) trained and active: 300\nNumber of health facilities with essential MCH equipment and supplies: 25",
-  outputMov: "Training reports and attendance lists\nCHV activity logs\nHealth facility inventory records",
-  outputAssumptions: "Trained personnel remain in their posts\nCHVs are motivated and supported by the community.",
-
-  activities: "Conduct EmONC training for health workers\nRecruit, train, and equip CHVs\nProcure and distribute MCH equipment and supplies to facilities\nConduct community awareness and mobilization campaigns.",
-  activityIndicators: "Number of EmONC training sessions conducted: 10\nNumber of CHV training modules delivered: 5\nValue of MCH equipment procured: $50,000\nNumber of awareness campaigns held: 40",
-  activityMov: "Workshop reports\nProcurement documents\nCampaign activity reports",
-  activityAssumptions: "Training venues and materials are available\nLogistics for procurement and distribution function effectively."
+  goal: '',
+  goalIndicators: '',
+  goalMov: '',
+  goalAssumptions: '',
+  outcomes: '',
+  outcomeIndicators: '',
+  outcomeMov: '',
+  outcomeAssumptions: '',
+  outputs: '',
+  outputIndicators: '',
+  outputMov: '',
+  outputAssumptions: '',
+  activities: '',
+  activityIndicators: '',
+  activityMov: '',
+  activityAssumptions: ''
 };
 
 export const MOCK_RESULTS_CHAIN_TEMPLATE: Omit<ResultsChainFramework, 'id' | 'projectId' | 'lastUpdated'> = {
-  inputs: "Project budget: $500,000\nProject staff: 5 FTEs\nTraining curriculum for farmers\nPartnership with local agricultural extension office",
-  activities: "Conduct farmer field schools on climate-smart agriculture\nEstablish demonstration plots for new crop varieties\nFacilitate access to micro-credit for agricultural inputs\nOrganize market linkage workshops",
-  outputs: "500 farmers trained in climate-smart techniques\n20 demonstration plots established and maintained\n$50,000 in micro-credit disbursed to farmers\n4 market linkage workshops conducted with 100+ participants",
-  shortTermOutcomes: "Increased farmer knowledge of climate-smart agriculture\nAdoption of new crop varieties by trained farmers\nIncreased use of improved agricultural inputs",
-  mediumTermOutcomes: "Increased crop yields for participating farmers\nImproved household food security\nDiversification of income sources for farming families",
-  longTermImpact: "Enhanced resilience of farming communities to climate change in the target region\nImproved livelihoods and economic status of smallholder farmers"
+  inputs: '',
+  activities: '',
+  outputs: '',
+  shortTermOutcomes: '',
+  mediumTermOutcomes: '',
+  longTermImpact: ''
 };
 
 

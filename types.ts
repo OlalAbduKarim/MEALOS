@@ -10,8 +10,13 @@ export interface Project {
   code?: string;
   sector?: string;
   location?: string;
+  targetLocation?: string;
   budget?: number;
+  fundingAmount?: number;
   currency?: string;
+  donorName?: string;
+  grantCode?: string;
+  implementingOrg?: string;
   status?: 'Planning' | 'Active' | 'Under Review' | 'Completed' | 'Archived';
   managerName?: string;
   tocGraph?: TocGraph;

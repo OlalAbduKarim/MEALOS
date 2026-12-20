@@ -74,11 +74,16 @@ const GUEST_USER: UserProfile = {
 class AccessControlService {
   private currentSession: UserSession | null = null;
   private isAuthResolved = false;
+  private explicitSignOutInProgress = false;
   private authSubscribers: Array<(session: UserSession | null, isResolved?: boolean) => void> = [];
 
   constructor() {
     this.restoreSession();
     this.initSupabaseAuth();
+  }
+
+  private isDeviceOffline(): boolean {
+    return typeof navigator !== 'undefined' && navigator.onLine === false;
   }
 
   private async initSupabaseAuth() {
@@ -94,9 +99,13 @@ class AccessControlService {
       }
 
       supabase.auth.onAuthStateChange(async (event, session) => {
-        if (event === 'SIGNED_IN' && session?.user) {
+        if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && session?.user) {
           await this.syncSupabaseUser(session.user, session.access_token);
         } else if (event === 'SIGNED_OUT') {
+          // Never lock out a working field user due to a failed background token refresh while offline
+          if (this.isDeviceOffline() && !this.explicitSignOutInProgress && this.currentSession?.user?.id) {
+            return;
+          }
           this.currentSession = null;
           this.persistSession(null);
           this.notifySubscribers();
@@ -260,14 +269,38 @@ class AccessControlService {
     }
 
     if (!profile) {
-      const provisioned = await this.provisionUserWorkspaceInDb({
-        userId: sbUser.id,
-        email: sbUser.email || '',
-        name: resolvedName,
-        orgId: fallbackOrgId,
-        orgName: fallbackOrgName,
-        role: 'org_admin'
-      });
+      // Offline guard: reuse previously cached profile for this user if network/Supabase is unreachable
+      if (this.isDeviceOffline()) {
+        try {
+          const storage = getSafeStorage();
+          const rawCached = storage.getItem('meal_offline_cached_profile');
+          if (rawCached) {
+            const cachedProfile: UserProfile = JSON.parse(rawCached);
+            if (cachedProfile && cachedProfile.id === sbUser.id && cachedProfile.organisationId) {
+              profile = cachedProfile;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (!profile) {
+      const provisioned = this.isDeviceOffline()
+        ? {
+            orgId: fallbackOrgId,
+            orgName: fallbackOrgName,
+            role: 'org_admin' as UserRole
+          }
+        : await this.provisionUserWorkspaceInDb({
+            userId: sbUser.id,
+            email: sbUser.email || '',
+            name: resolvedName,
+            orgId: fallbackOrgId,
+            orgName: fallbackOrgName,
+            role: 'org_admin'
+          });
 
       profile = {
         id: sbUser.id,
@@ -312,7 +345,8 @@ class AccessControlService {
       const stored = storage.getItem('meal_active_session');
       if (stored) {
         const parsed: UserSession = JSON.parse(stored);
-        if (parsed.expiresAt > Date.now()) {
+        // Always keep cached session alive when offline so field workers are never locked out
+        if (parsed && parsed.user?.id && (parsed.expiresAt > Date.now() || this.isDeviceOffline())) {
           this.currentSession = parsed;
           return;
         }
@@ -329,10 +363,12 @@ class AccessControlService {
       const storage = getSafeStorage();
       if (session) {
         storage.setItem('meal_active_session', JSON.stringify(session));
+        storage.setItem('meal_offline_cached_profile', JSON.stringify(session.user));
         storage.setItem('meal_current_role', session.user.role);
         storage.setItem('meal_current_org_id', session.user.organisationId);
       } else {
         storage.removeItem('meal_active_session');
+        storage.removeItem('meal_offline_cached_profile');
         storage.removeItem('meal_current_role');
         storage.removeItem('meal_current_org_id');
       }
@@ -450,14 +486,19 @@ class AccessControlService {
   }
 
   async signOut(): Promise<void> {
-    if (supabase) {
-      try {
-        await supabase.auth.signOut();
-      } catch (e) {
-        console.warn('Supabase signOut notice:', e);
+    this.explicitSignOutInProgress = true;
+    try {
+      if (supabase && !this.isDeviceOffline()) {
+        try {
+          await supabase.auth.signOut();
+        } catch (e) {
+          console.warn('Supabase signOut notice:', e);
+        }
       }
+      this.logout();
+    } finally {
+      this.explicitSignOutInProgress = false;
     }
-    this.logout();
   }
 
   async resetPassword(email: string): Promise<{ success: boolean; error?: string }> {
@@ -505,11 +546,15 @@ class AccessControlService {
   }
 
   isAuthenticated(): boolean {
-    return this.currentSession !== null && this.currentSession.expiresAt > Date.now();
+    if (!this.currentSession) return false;
+    return this.currentSession.expiresAt > Date.now() || this.isDeviceOffline();
   }
 
   getCurrentUser(): UserProfile {
-    if (!this.currentSession || this.currentSession.expiresAt < Date.now()) {
+    if (!this.currentSession) {
+      return GUEST_USER;
+    }
+    if (this.currentSession.expiresAt < Date.now() && !this.isDeviceOffline()) {
       return GUEST_USER;
     }
     return this.currentSession.user;
